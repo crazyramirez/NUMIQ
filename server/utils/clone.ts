@@ -6,6 +6,7 @@ import { strFromU8, unzipSync, zipSync } from 'fflate'
 import mysql from 'mysql2/promise'
 import * as schema from '../db/schema'
 import { dbTarget } from './db'
+import { dbTransport } from './db-transport'
 import { cloneStatementTable, sqlStatements, stripLeadingComments } from './sql-script'
 
 export interface CloneStats {
@@ -45,7 +46,7 @@ const uploadsRoot = () => resolve(process.cwd(), process.env.NUXT_UPLOADS_DIR ||
 function connect() {
   const { socketPath, host, port, user, password, database } = dbTarget()
   // Fechas y decimales tal cual están guardados: pasarlos por Date o number podría cambiarlos
-  return mysql.createConnection({ socketPath, host, port, user, password, database, charset: 'utf8mb4', timezone: 'Z', dateStrings: true, supportBigNumbers: true, bigNumberStrings: true })
+  return mysql.createConnection({ socketPath, host, port, user, password, database, ...dbTransport(host), charset: 'utf8mb4', timezone: 'Z', dateStrings: true, supportBigNumbers: true, bigNumberStrings: true })
 }
 
 /** Filas por INSERT: pocas o pocos megas, para no superar max_allowed_packet */

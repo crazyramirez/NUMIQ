@@ -52,7 +52,8 @@ export function freePort(preferred) {
 }
 
 async function connect({ port, password, database, timeout = 5000 }) {
-  return mysql.createConnection({ host: '127.0.0.1', port, user: 'root', password, database, connectTimeout: timeout })
+  // Siempre dentro del equipo: se puede pedir la clave pública de MySQL sin cifrar
+  return mysql.createConnection({ host: '127.0.0.1', port, user: 'root', password, database, connectTimeout: timeout, allowPublicKeyRetrieval: true })
 }
 
 async function canConnect(port, password) {

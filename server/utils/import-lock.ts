@@ -5,7 +5,7 @@ import mysql from 'mysql2/promise'
 export async function withImportLock<T>(companyId: number, work: () => Promise<T>): Promise<T> {
   const target = dbTarget()
   // Conexión dedicada: los procesos esperando no agotan el pool usado para importar.
-  const connection = await mysql.createConnection(target)
+  const connection = await mysql.createConnection({ ...target, ...dbTransport(target.host) })
   const key = `numiq:import:${createHash('sha256').update(`${target.database}:${companyId}`).digest('hex').slice(0, 40)}`
   let acquired = false
   try {

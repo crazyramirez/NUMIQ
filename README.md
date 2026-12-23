@@ -180,6 +180,7 @@ Plantilla completa y comentada en [`.env.example`](.env.example). Las claves rea
 | `NUXT_SESSION_PASSWORD` | **Obligatoria.** 32 o más caracteres aleatorios para cifrar las sesiones. |
 | `NUXT_DATABASE_URL` | Conexión MySQL (`mysql://usuario:clave@host:puerto/base`). |
 | `DB_HOST` `DB_PORT` `DB_USER` `DB_PASSWORD` `DB_NAME` `DB_SOCKET` | Alternativa por partes (útil en Plesk). Tienen prioridad sobre la URL y la contraseña no necesita codificarse. |
+| `NUXT_DATABASE_SSL` · `NUXT_DATABASE_TRUSTED_NETWORK` | Solo con MySQL 8 en **otro** servidor: `NUXT_DATABASE_SSL=true` cifra la conexión y comprueba el certificado; `NUXT_DATABASE_TRUSTED_NETWORK=true` permite entrar sin cifrar en una red privada (Docker). En el mismo equipo no hace falta ninguna. |
 | `NUXT_UPLOADS_DIR` | Carpeta de archivos subidos (por defecto `./storage/uploads`). |
 | `NUXT_SITE_URL` | URL pública para los enlaces de los correos y la imagen al compartir un enlace (`og:image`, se fija al compilar), sin barra final. |
 | `NUXT_CERT_SECRET` | Recomendada: 32 o más caracteres para cifrar en la base de datos los certificados y las claves de OpenAI de los usuarios. Si falta se usa la de sesión, y cambiar esta obligaría a volver a pegarlas. |

@@ -1,7 +1,7 @@
 {
   "name": "numiq-desktop",
   "productName": "NUMIQ",
-  "version": "0.3.15",
+  "version": "0.3.16",
   "private": true,
   "description": "NUMIQ de escritorio: facturación, gastos e impuestos en tu propio ordenador, sin servidor.",
   "author": "NUMIQ",
@@ -23,7 +23,7 @@
     "dist:linux": "npm run app && node scripts/fetch-db.mjs --platform=linux --arch=x64 && electron-builder --config electron-builder.config.cjs --linux --x64 --publish never"
   },
   "dependencies": {
-    "mysql2": "^3.24.6"
+    "mysql2": "^3.27.0"
   },
   "devDependencies": {
     "electron": "^45.4.1",

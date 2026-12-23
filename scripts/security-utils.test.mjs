@@ -98,3 +98,11 @@ test('Copia SQL: solo se aceptan las órdenes que genera NUMIQ', () => {
     assert.throws(() => cloneStatementTable(bad), /no genera/, bad)
   }
 })
+
+test('MySQL: la clave pública sin cifrar, solo dentro del equipo o si se pide', async () => {
+  const { dbTransport } = await import('../server/utils/db-transport.ts')
+  for (const host of ['localhost', '127.0.0.1', '127.0.1.1', '::1', '[::1]']) assert.deepEqual(dbTransport(host, {}), { allowPublicKeyRetrieval: true }, host)
+  for (const host of ['db.ejemplo.es', '10.0.0.5', '127.0.0.1.ejemplo.es', 'localhost.ejemplo.es']) assert.deepEqual(dbTransport(host, {}), { allowPublicKeyRetrieval: false }, host)
+  assert.deepEqual(dbTransport('db', { NUXT_DATABASE_TRUSTED_NETWORK: 'true' }), { allowPublicKeyRetrieval: true })
+  assert.deepEqual(dbTransport('db', { NUXT_DATABASE_SSL: 'true' }), { ssl: {} })
+})

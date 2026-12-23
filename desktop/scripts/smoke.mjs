@@ -51,7 +51,7 @@ ok(`MySQL en marcha en ${Date.now() - t0} ms (puerto ${db.port})`)
 {
   // Lo que necesita la app del motor: expresiones regulares (ICU), JSON y utf8mb4
   const mysql = (await import('mysql2/promise')).default
-  const c = await mysql.createConnection(db.url)
+  const c = await mysql.createConnection({ uri: db.url, allowPublicKeyRetrieval: true })
   try {
     const [[row]] = await c.query('SELECT REGEXP_REPLACE(\'ES12-34\', \'[^0-9]\', \'\') AS digits, \'Factura 7\' REGEXP \'[0-9]+\' AS hit, JSON_EXTRACT(\'{"a":1}\', \'$.a\') AS j, CHAR_LENGTH(\'ñ€😀\') AS len')
     row.digits === '1234' && Number(row.hit) === 1 && Number(row.j) === 1 && Number(row.len) === 3 ? ok('REGEXP (ICU), JSON y utf8mb4 en la base de datos') : bad(`Funciones SQL: ${JSON.stringify(row)}`)
@@ -59,6 +59,8 @@ ok(`MySQL en marcha en ${Date.now() - t0} ms (puerto ${db.port})`)
   catch (err) {
     bad(`Funciones SQL: ${err.message}`)
   }
+  // MySQL recuerda la contraseña de quien ya ha entrado. Se le hace olvidar: el servidor tiene que entrar por sí solo, como en la app
+  await c.query('FLUSH PRIVILEGES')
   await c.end()
 }
 
@@ -160,7 +162,7 @@ try {
   if (cloneArg) {
     await restore(readFileSync(cloneArg), `de ${cloneArg}`)
     const mysql = (await import('mysql2/promise')).default
-    const c = await mysql.createConnection(db.url)
+    const c = await mysql.createConnection({ uri: db.url, allowPublicKeyRetrieval: true })
     const [[owner]] = await c.query('SELECT u.email FROM users u JOIN company_members m ON m.user_id = u.id AND m.role = \'owner\' ORDER BY u.id LIMIT 1')
     const [[counts]] = await c.query('SELECT (SELECT COUNT(*) FROM users) users, (SELECT COUNT(*) FROM companies) companies, (SELECT COUNT(*) FROM sales_documents) sales, (SELECT COUNT(*) FROM expenses) expenses')
     await c.end()

@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/mysql2'
 import { migrate } from 'drizzle-orm/mysql2/migrator'
 import mysql from 'mysql2/promise'
 import * as schema from '../db/schema'
+import { dbTransport } from './db-transport'
 
 export const tables = schema
 
@@ -53,6 +54,7 @@ function createDb() {
   const target = dbTarget()
   const pool = mysql.createPool({
     ...target,
+    ...dbTransport(target.host),
     connectionLimit: 10,
     charset: 'utf8mb4',
     timezone: 'Z',
@@ -91,7 +93,7 @@ async function ensureDatabaseExists(target: DbTarget) {
   if (!/^[\w$-]+$/.test(target.database)) return
   let conn: mysql.Connection | undefined
   try {
-    conn = await mysql.createConnection({ socketPath: target.socketPath, host: target.host, port: target.port, user: target.user, password: target.password, connectTimeout: 8000 })
+    conn = await mysql.createConnection({ socketPath: target.socketPath, host: target.host, port: target.port, user: target.user, password: target.password, ...dbTransport(target.host), connectTimeout: 8000 })
     await conn.query(`CREATE DATABASE IF NOT EXISTS \`${target.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
   }
   catch {
@@ -109,6 +111,7 @@ const HINTS: Record<string, string> = {
   ECONNREFUSED: 'no hay ningún MySQL escuchando en ese host/puerto',
   ENOTFOUND: 'no se encuentra el host de MySQL',
   ETIMEDOUT: 'el servidor MySQL no responde',
+  PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED: 'MySQL está en otro equipo y la conexión no va cifrada: activa NUXT_DATABASE_SSL=true (o NUXT_DATABASE_TRUSTED_NETWORK=true si la red es privada)',
 }
 
 /** Código del error de MySQL (Drizzle esconde la causa real en err.cause) */
