@@ -78,6 +78,7 @@ module.exports = {
     notarize,
     extendInfo: {
       NSCameraUsageDescription: 'NUMIQ usa la cámara para escanear tickets y facturas.',
+      NSMicrophoneUsageDescription: 'NUMIQ usa el micrófono para que puedas hablarle al asistente.',
       LSApplicationCategoryType: 'public.app-category.finance',
     },
   },

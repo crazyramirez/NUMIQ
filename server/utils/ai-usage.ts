@@ -61,11 +61,12 @@ async function lastKnownRate() {
 
 /**
  * Guarda una petición facturada. Nunca falla ni retrasa la respuesta: se escribe en segundo plano.
- * `model` es el que devuelve la API (versión fechada), que es el que se cobra.
+ * `model` es el que devuelve la API (versión fechada), que es el que se cobra. `audioSeconds`: voz a texto,
+ * que se cobra por duración y no por tokens.
  */
-export function recordAiUsage(entry: { task: string, model: string, usage: OpenAiUsage | null | undefined, tier?: string | null, ms: number, ok: boolean, estimated?: boolean }) {
-  const u = entry.usage
-  if (!u || !(u.input_tokens || u.output_tokens)) return
+export function recordAiUsage(entry: { task: string, model: string, usage: OpenAiUsage | null | undefined, audioSeconds?: number, tier?: string | null, ms: number, ok: boolean, estimated?: boolean }) {
+  const u = entry.usage ?? {}
+  if (!(u.input_tokens || u.output_tokens || entry.audioSeconds)) return
   const scope = currentScope()
   const tokens = {
     input: u.input_tokens ?? 0,
@@ -91,7 +92,7 @@ export function recordAiUsage(entry: { task: string, model: string, usage: OpenA
       cacheWriteTokens: tokens.cacheWrite,
       outputTokens: tokens.output,
       reasoningTokens: u.output_tokens_details?.reasoning_tokens ?? 0,
-      costUsd: aiCostUsd(entry.model, tokens, entry.tier),
+      costUsd: entry.audioSeconds ? audioCostUsd(entry.model, entry.audioSeconds) : aiCostUsd(entry.model, tokens, entry.tier),
       usdPerEur: rate,
       ms: Math.round(entry.ms),
       ok: entry.ok,

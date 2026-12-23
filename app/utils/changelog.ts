@@ -19,6 +19,8 @@ export interface ChangeEntry {
 }
 
 export const CHANGELOG: readonly ChangeEntry[] = Object.freeze([
+  // ─── 23 de diciembre de 2026 ───
+  { at: '2026-12-23T10:00', kind: 'new', area: 'Asistente', icon: 'ph:microphone', title: 'Háblale al asistente', body: 'Junto al campo de texto del asistente hay un micrófono: púlsalo, di lo que necesitas y vuelve a pulsar para enviarlo. Sirve para preguntar, pedir cambios y confirmarlos con un «sí». Si te equivocas, la X lo descarta. Usa tu misma clave de OpenAI, cuesta menos de medio céntimo por minuto hablado y NUMIQ no guarda el audio.', to: '/asistente' },
   // ─── 26 de noviembre de 2026 ───
   { at: '2026-11-26T10:00', kind: 'improved', area: 'Facturas', icon: 'ph:users', title: 'Destinatarios en píldoras al enviar', body: 'En «Para» y «CC» de una factura o presupuesto (y en el correo a tu gestor), cada correo se convierte en una píldora al escribir una coma, un espacio o Intro, o al pegar una lista, incluso del tipo «Nombre <correo>». Haz clic en una para editarla, quítala con su X o con Retroceso y muévete entre ellas con las flechas. Mientras escribes te sugiere tus contactos y los correos que ya usaste, con su nombre. Los correos mal escritos salen en rojo, los repetidos no se añaden y caben hasta 5 por campo.', to: '/facturas' },
   // ─── 25 de noviembre de 2026 ───

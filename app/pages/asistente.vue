@@ -77,6 +77,7 @@ const SUGGESTIONS = [
 
 async function open(id: number | null) {
   historyOpen.value = false
+  cancelVoice()
   controller?.abort()
   conversationId.value = id
   messages.value = []
@@ -133,7 +134,8 @@ function scrollDown(force = false) {
   if (el && (stick || force)) el.scrollTop = el.scrollHeight
 }
 
-async function send(text?: string) {
+/** `spoken`: dicho por voz; en el móvil no se abre el teclado al terminar la respuesta */
+async function send(text?: string, spoken = false) {
   const q = (text ?? draft.value).trim()
   if (!q || busy.value || q.length > MAX_ASK) return
   draft.value = ''
@@ -208,7 +210,7 @@ async function send(text?: string) {
     refreshList()
     await nextTick()
     scrollDown()
-    input.value?.focus()
+    if (!(spoken && touch)) input.value?.focus()
   }
 }
 
@@ -234,6 +236,27 @@ function onKey(e: KeyboardEvent) {
     send()
   }
 }
+
+// ─── Voz: pulsar, hablar y volver a pulsar ───
+// Lo dicho se envía solo, como si se hubiera escrito («sí» también confirma). Si había algo a medio escribir
+// o el asistente está respondiendo, se añade al campo para revisarlo antes
+
+const { state: voice, seconds: voiceSeconds, levels: voiceLevels, start: startVoice, stop: stopVoice, cancel: cancelVoice } = useVoiceInput((text) => {
+  if (!busy.value && !draft.value.trim()) {
+    send(text, true)
+    return
+  }
+  draft.value = [draft.value.trim(), text].filter(Boolean).join(' ')
+  if (!touch) nextTick(() => input.value?.focus())
+})
+onKeyStroke('Escape', () => cancelVoice())
+const voiceSend = ref<HTMLElement>()
+// El foco pasa al botón de enviar: con el teclado, Intro o espacio terminan y Esc descarta
+watch(voice, (v, before) => {
+  if (v === 'recording') nextTick(() => voiceSend.value?.querySelector('button')?.focus())
+  else if (v === 'idle' && before !== 'idle' && !touch) nextTick(() => input.value?.focus())
+})
+const voiceTime = computed(() => `${Math.floor(voiceSeconds.value / 60)}:${String(Math.floor(voiceSeconds.value % 60)).padStart(2, '0')}`)
 
 // ─── Móvil: el chat ocupa justo lo que se ve ───
 // En el móvil el chat va fijo a la pantalla y la página de debajo no se desplaza. Con el teclado abierto
@@ -397,7 +420,7 @@ function messageCtx(m: Message, e: MouseEvent): CtxSpec | null {
         <div v-else-if="!messages.length" class="welcome">
           <div class="orb" aria-hidden="true"><Icon name="ph:sparkle-fill" /></div>
           <h2 class="w-t">Hola{{ firstName ? `, ${firstName}` : '' }}. ¿En qué te ayudo?</h2>
-          <p class="w-s">Pregúntame por tus ventas, gastos, cobros o impuestos: miro tus datos de NUMIQ y te respondo con cifras exactas y consejos prácticos.<template v-if="!readOnly"> También hago cambios por ti, como reasignar facturas, clasificar el banco o borrar gastos, siempre con tu confirmación.</template></p>
+          <p class="w-s">Pregúntame por tus ventas, gastos, cobros o impuestos: miro tus datos de NUMIQ y te respondo con cifras exactas y consejos prácticos. Escríbeme o pulsa el micrófono y háblame.<template v-if="!readOnly"> También hago cambios por ti, como reasignar facturas, clasificar el banco o borrar gastos, siempre con tu confirmación.</template></p>
           <div v-if="ai.configured" class="sugs">
             <button v-for="s in SUGGESTIONS" :key="s.text" type="button" class="sug" @click="send(s.text)">
               <Icon :name="s.icon" class="sug-ic" aria-hidden="true" />
@@ -427,9 +450,21 @@ function messageCtx(m: Message, e: MouseEvent): CtxSpec | null {
       </div>
 
       <form class="composer" @submit.prevent="send()">
-        <div class="box">
+        <p class="sr-only" role="status">{{ voice === 'recording' ? 'Grabando: habla y pulsa Enviar al terminar' : voice === 'transcribing' ? 'Pasando a texto lo que has dicho' : '' }}</p>
+        <div v-if="voice !== 'idle'" class="box voice">
+          <UiButton variant="ghost" square icon="ph:x" aria-label="Descartar la grabación" title="Descartar (Esc)" @click="cancelVoice" />
+          <template v-if="voice === 'recording'">
+            <span class="rec" aria-hidden="true" />
+            <span class="wave" aria-hidden="true"><i v-for="(l, i) in voiceLevels" :key="i" :style="{ height: `${Math.round(12 + l * 88)}%` }" /></span>
+            <span class="v-time" aria-hidden="true">{{ voiceTime }}</span>
+          </template>
+          <span v-else class="v-text">{{ voice === 'starting' ? 'Abriendo el micrófono…' : 'Pasando a texto…' }}</span>
+          <span ref="voiceSend" class="v-send"><UiButton variant="ai" square icon="ph:paper-plane-right-fill" aria-label="Terminar y enviar" title="Terminar y enviar" :loading="voice !== 'recording'" @click="stopVoice" /></span>
+        </div>
+        <div v-show="voice === 'idle'" class="box">
           <label for="ask" class="sr-only">Escribe tu pregunta</label>
           <textarea id="ask" ref="input" v-model="draft" rows="1" :placeholder="!ai.configured ? 'Asistente no disponible' : readOnly ? 'Pregunta lo que quieras…' : 'Pregunta o pide un cambio…'" :disabled="!ai.configured" @keydown="onKey" @focus="track" @blur="track" />
+          <UiButton v-if="!busy" variant="ghost" square icon="ph:microphone" aria-label="Hablar" title="Hablar en vez de escribir" :disabled="!ai.configured" @click="startVoice" />
           <UiButton v-if="busy" variant="secondary" square icon="ph:stop-fill" aria-label="Detener" @click="stop" />
           <UiButton v-else type="submit" variant="ai" square icon="ph:paper-plane-right-fill" aria-label="Enviar" :disabled="!draft.trim() || tooLong || !ai.configured" />
         </div>
@@ -953,6 +988,62 @@ textarea {
   background: transparent;
   border: 0;
   outline: none;
+}
+
+/* Grabando: misma altura que el campo de texto */
+.voice {
+  align-items: center;
+  padding-left: 6px;
+  border-color: var(--ai-2);
+}
+
+.rec {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  background: var(--danger-solid);
+  border-radius: 50%;
+  animation: rec 1.2s ease-in-out infinite;
+}
+
+@keyframes rec {
+  50% { opacity: 0.3; }
+}
+
+.wave {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--s-1);
+}
+
+.wave i {
+  width: 3px;
+  min-height: 3px;
+  background: var(--ai-2);
+  border-radius: 2px;
+  transition: height 80ms linear;
+}
+
+.v-time {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.v-text {
+  flex: 1;
+  min-height: 38px;
+  line-height: 38px;
+  color: var(--text-3);
+}
+
+.v-send {
+  display: inline-flex;
 }
 
 .d-short {

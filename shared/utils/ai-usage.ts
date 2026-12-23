@@ -20,6 +20,7 @@ export const AI_TASKS: Record<string, string> = {
   documentos: 'Lectura de facturas y tickets',
   hojas: 'Análisis de hojas de cálculo',
   asistente: 'Respuestas del asistente',
+  voz: 'Voz a texto',
   bank_categories: 'Clasificación de movimientos',
   bank_columns: 'Columnas de extractos',
   contactos: 'Lectura de contactos',

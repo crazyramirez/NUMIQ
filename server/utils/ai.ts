@@ -63,7 +63,7 @@ function reasoningFor(model: string, effort?: AiEffort) {
   return { effort: legacy && e === 'none' ? 'minimal' : e }
 }
 
-function friendlyError(status: number, body: { error?: { message?: string, code?: string, type?: string } } | null) {
+export function friendlyError(status: number, body: { error?: { message?: string, code?: string, type?: string } } | null) {
   const code = body?.error?.code ?? body?.error?.type
   if (status === 401) return new AiError('La clave de OpenAI no es válida o ha caducado: revísala en Ajustes → Inteligencia artificial', 503)
   if (code === 'insufficient_quota') return new AiError('La cuenta de OpenAI no tiene saldo disponible', 503)

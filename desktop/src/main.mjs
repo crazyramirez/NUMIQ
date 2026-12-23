@@ -489,7 +489,7 @@ app.on('second-instance', () => showMain())
 app.whenReady().then(async () => {
   app.setAboutPanelOptions({ applicationName: 'NUMIQ', applicationVersion: VERSION, copyright: 'Facturación, gastos e impuestos para autónomos y pymes', website: RELEASES })
   buildMenu()
-  // Permisos del navegador: notificaciones, portapapeles y cámara (escanear tickets); nada más
+  // Permisos del navegador: notificaciones, portapapeles, cámara (escanear tickets) y micrófono (hablar al asistente); nada más
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
     cb(sameOrigin(details.requestingUrl ?? wc.getURL()) && ['notifications', 'clipboard-read', 'clipboard-sanitized-write', 'media', 'fullscreen', 'geolocation'].includes(permission))
   })

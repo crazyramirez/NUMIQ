@@ -257,7 +257,7 @@ const categoryColor = (c: string) => AI_CATEGORIES[c as AiCategory]?.color ?? AI
             <Icon name="ph:info" class="n-ic" aria-hidden="true" />
             <span>
               Tarifas de OpenAI por millón de tokens (entrada / caché / salida):
-              <template v-for="(p, i) in data.prices" :key="p.model">{{ i ? ' · ' : '' }}<span class="mono">{{ p.model }}</span> {{ p.input.toLocaleString('es-ES') }} / {{ p.cached.toLocaleString('es-ES') }} / {{ p.output.toLocaleString('es-ES') }} $</template>.
+              <template v-for="(p, i) in data.prices" :key="p.model">{{ i ? ' · ' : '' }}<span class="mono">{{ p.model }}</span> {{ p.input.toLocaleString('es-ES') }} / {{ p.cached.toLocaleString('es-ES') }} / {{ p.output.toLocaleString('es-ES') }} $</template>. La voz se cobra por minuto de audio.
               <template v-if="rateText"> Cada llamada se pasa a euros con el cambio del BCE de su día (hoy {{ rateText }}).</template>
               No incluye el IVA de la factura de OpenAI.
             </span>

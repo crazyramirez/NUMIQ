@@ -18,5 +18,8 @@
   <!-- Escanear tickets con la cámara -->
   <key>com.apple.security.device.camera</key>
   <true/>
+  <!-- Hablar al asistente -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
 </dict>
 </plist>

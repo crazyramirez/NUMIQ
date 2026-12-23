@@ -27,6 +27,13 @@ const PRICES: Record<string, Price> = {
   'o3': { input: 2, cached: 0.5, output: 8 },
 }
 
+/** Voz a texto: se cobra por minuto de audio (USD), no por tokens. Revisado el 23/12/2026 */
+const AUDIO_PRICES: Record<string, number> = {
+  'gpt-transcribe': 0.0045,
+}
+
+export const audioCostUsd = (model: string, seconds: number) => (AUDIO_PRICES[model] ?? 0) * seconds / 60
+
 /** Más de 272K tokens de entrada: entrada ×2 y salida ×1,5 (gpt-5.4 y gpt-5.5) */
 const LONG_CONTEXT = 272_000
 
@@ -87,7 +94,7 @@ export function aiCostUsd(model: string, t: AiTokens, tier?: string | null) {
   return usd * tierFactor(model, tier)
 }
 
-export const knownModel = (model: string) => !!priceFor(model)
+export const knownModel = (model: string) => !!priceFor(model) || model in AUDIO_PRICES
 
 // ─── Cambio euro/dólar del Banco Central Europeo ─────────────────────────────
 
