@@ -119,7 +119,7 @@ function deadlineCtx(d: Deadline): CtxSpec {
     icon: 'ph:calendar-dots',
     items: [
       { label: 'Ver impuestos', icon: 'ph:bank', to: '/impuestos' },
-      { label: 'Ver en el calendario', icon: 'ph:calendar-blank', to: `/calendario?fecha=${d.end}` },
+      { label: d.status === 'overdue' ? 'Marcar como presentado…' : 'Ver en el calendario', icon: 'ph:calendar-blank', to: `/calendario?fecha=${d.end}&item=${encodeURIComponent(`tax-${d.period}-${d.models.join('')}`)}` },
       ...(readOnly.value ? [] : [{ label: 'Añadir recordatorio', icon: 'ph:bell-simple-ringing', to: `/calendario?nuevo=1&fecha=${d.end}` }]),
       { divider: true },
       { label: 'Copiar fecha límite', icon: 'ph:copy', onClick: () => copyText(fdate(d.end), 'Fecha') },
@@ -317,7 +317,7 @@ const deadlineMonth = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateS
 
         <UiCard class="rise" style="--i: 8" icon="ph:calendar-dots" title="Próximos plazos" subtitle="Calendario de la AEAT">
           <ul class="deadlines">
-            <li v-for="d in data.deadlines" :key="`${d.end}-${d.title}`" v-ctx="() => deadlineCtx(d)" class="deadline" :class="{ soon: daysUntil(d.end) < 15 }">
+            <li v-for="d in data.deadlines" :key="`${d.end}-${d.title}`" v-ctx="() => deadlineCtx(d)" class="deadline" :class="{ soon: daysUntil(d.end) < 15 && d.status !== 'overdue', late: d.status === 'overdue' }">
               <div class="date-chip" aria-hidden="true">
                 <span class="dd num">{{ deadlineDay(d.end) }}</span>
                 <span class="mm">{{ deadlineMonth(d.end) }}</span>
@@ -326,8 +326,8 @@ const deadlineMonth = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateS
               <div class="grow">
                 <p class="dl-title">{{ d.title }} <span class="muted">· {{ d.period }}</span></p>
                 <div class="models">
-                  <span v-for="m in d.models" :key="m" class="model" :title="MODEL_NAMES[m]">{{ m }}</span>
-                  <UiBadge class="dl-when" :tone="daysUntil(d.end) < 15 ? 'warning' : 'neutral'" size="sm">{{ relDays(d.end) }}</UiBadge>
+                  <span v-for="m in d.pending.length ? d.pending : d.models" :key="m" class="model" :title="MODEL_NAMES[m]">{{ m }}</span>
+                  <UiBadge class="dl-when" :tone="d.status === 'overdue' ? 'danger' : daysUntil(d.end) < 15 ? 'warning' : 'neutral'" size="sm">{{ d.status === 'overdue' ? 'Sin marcar' : relDays(d.end) }}</UiBadge>
                 </div>
               </div>
             </li>
@@ -931,6 +931,11 @@ const deadlineMonth = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateS
 .deadline.soon {
   border-color: color-mix(in srgb, var(--warning-solid) 35%, transparent);
   background: var(--warning-soft);
+}
+
+.deadline.late {
+  border-color: color-mix(in srgb, var(--danger-solid) 35%, transparent);
+  background: var(--danger-soft);
 }
 
 .date-chip {

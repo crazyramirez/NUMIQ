@@ -15,6 +15,8 @@ interface TaxLineForm {
   vatAmount: number | null
   /** La cuota se escribió a mano (la de la factura manda sobre el cálculo) */
   manual: boolean
+  /** Recargo de equivalencia que cobra el proveedor a un comercio minorista */
+  surchargeRate: number
 }
 
 interface ExpenseForm {
@@ -63,7 +65,7 @@ const { confirm } = useConfirm()
 const guardDuplicate = useDuplicateGuard()
 const formId = useId()
 
-const newLine = (vatRate = 21): TaxLineForm => ({ base: null, vatRate, vatAmount: null, manual: false })
+const newLine = (vatRate = 21): TaxLineForm => ({ base: null, vatRate, vatAmount: null, manual: false, surchargeRate: 0 })
 const blank = (): ExpenseForm => ({
   kind: 'invoice',
   supplierId: props.prefillSupplierId ?? null,
@@ -109,17 +111,23 @@ let hydrating = false
 
 const isEdit = computed(() => !!props.expenseId)
 
+const { mark, quiet, clear, beforeClose } = useDiscardGuard(open, () => [form.value, scan.value?.fileId])
+
 async function loadLists() {
   const [s, c] = await Promise.all([
-    $fetch<Supplier[]>('/api/contacts', { query: { role: 'supplier', limit: 500 } }).catch(() => []),
+    $fetch<Supplier[]>('/api/contacts', { query: { role: 'supplier' } }).catch(() => []),
     categories.value.length ? Promise.resolve(categories.value) : $fetch<Category[]>('/api/categories').catch(() => []),
   ])
   suppliers.value = s
   categories.value = c
 }
 
+// Cerrado o cambiado de gasto mientras cargaba: lo que llegue tarde se descarta (n ≠ loadSeq)
+let loadSeq = 0
 watch([open, () => props.expenseId], async ([v]) => {
+  const n = ++loadSeq
   if (!v) return
+  clear()
   errors.value = {}
   advanced.value = false
   showGrossHelper.value = false
@@ -128,7 +136,8 @@ watch([open, () => props.expenseId], async ([v]) => {
   try {
     const listsReady = loadLists()
     if (props.expenseId) {
-      const e = await $fetch<Omit<ExpenseForm, 'taxLines' | 'paid'> & { status: string, aiConfidence: number | null, reviewed: boolean, reviewNotes: string[] | null, taxLines: Array<{ base: number, vatRate: number, vatAmount: number }>, file: { id: number, name: string, mime: string } | null, attachments: ExpenseFile[] }>(`/api/expenses/${props.expenseId}`)
+      const e = await $fetch<Omit<ExpenseForm, 'taxLines' | 'paid'> & { status: string, aiConfidence: number | null, reviewed: boolean, reviewNotes: string[] | null, taxLines: Array<{ base: number, vatRate: number, vatAmount: number, surchargeRate?: number }>, file: { id: number, name: string, mime: string } | null, attachments: ExpenseFile[], supplier?: { name?: string } | null }>(`/api/expenses/${props.expenseId}`)
+      if (n !== loadSeq) return
       review.value = e.reviewed ? null : e.reviewNotes?.length ? e.reviewNotes : ['Revisa los datos con el documento original']
       scan.value = null
       learned.value = null
@@ -143,7 +152,7 @@ watch([open, () => props.expenseId], async ([v]) => {
         categoryId: e.categoryId,
         description: e.description,
         taxLines: e.taxLines.length
-          ? e.taxLines.map(l => ({ base: l.base, vatRate: l.vatRate, vatAmount: l.vatAmount, manual: Math.abs(l.vatAmount - pctOf(l.base, l.vatRate)) > 0.004 }))
+          ? e.taxLines.map(l => ({ base: l.base, vatRate: l.vatRate, vatAmount: l.vatAmount, manual: Math.abs(l.vatAmount - pctOf(l.base, l.vatRate)) > 0.004, surchargeRate: l.surchargeRate ?? 0 }))
           : [newLine()],
         irpfRate: e.irpfRate,
         deductiblePct: e.deductiblePct,
@@ -156,6 +165,8 @@ watch([open, () => props.expenseId], async ([v]) => {
       }
       advanced.value = e.reverseCharge || e.isInvestment || !!e.notes
       await listsReady
+      const list = await withContact(suppliers.value, e.supplierId, e.supplier)
+      if (n === loadSeq) suppliers.value = list
     }
     else {
       form.value = blank()
@@ -165,6 +176,7 @@ watch([open, () => props.expenseId], async ([v]) => {
       extra.value = []
       learned.value = null
       await listsReady
+      if (n !== loadSeq) return
       if (props.prefill?.data) applyScan(props.prefill)
       else if (form.value.supplierId) {
         applySupplier(form.value.supplierId)
@@ -173,13 +185,17 @@ watch([open, () => props.expenseId], async ([v]) => {
     }
   }
   catch (err) {
+    if (n !== loadSeq) return
     toast.error(errorMessage(err))
     open.value = false
   }
   finally {
-    loading.value = false
-    await nextTick()
-    hydrating = false
+    if (n === loadSeq) {
+      loading.value = false
+      await nextTick()
+      hydrating = false
+      if (open.value) mark()
+    }
   }
 }, { immediate: true })
 
@@ -197,10 +213,13 @@ async function reviewAction(action: 'confirm' | 'convert') {
       return
     }
     if (!r.converted) throw new Error(r.message ?? 'No se pudo pasar a euros')
-    const e = await $fetch<{ reviewed: boolean, reviewNotes: string[] | null, notes: string | null, taxLines: Array<{ base: number, vatRate: number, vatAmount: number }> }>(`/api/expenses/${id}`)
+    const e = await $fetch<{ reviewed: boolean, reviewNotes: string[] | null, notes: string | null, taxLines: Array<{ base: number, vatRate: number, vatAmount: number, surchargeRate?: number }> }>(`/api/expenses/${id}`)
     hydrating = true
-    form.value.taxLines = e.taxLines.map(l => ({ base: l.base, vatRate: l.vatRate, vatAmount: l.vatAmount, manual: Math.abs(l.vatAmount - pctOf(l.base, l.vatRate)) > 0.004 }))
-    form.value.notes = e.notes
+    // Ya está guardado en el servidor: no cuenta como cambio sin guardar
+    quiet(() => {
+      form.value.taxLines = e.taxLines.map(l => ({ base: l.base, vatRate: l.vatRate, vatAmount: l.vatAmount, manual: Math.abs(l.vatAmount - pctOf(l.base, l.vatRate)) > 0.004, surchargeRate: l.surchargeRate ?? 0 }))
+      form.value.notes = e.notes
+    })
     advanced.value = true
     review.value = e.reviewed ? null : e.reviewNotes
     await nextTick()
@@ -253,9 +272,11 @@ async function guessDeductible() {
   const g = await $fetch<{ deductiblePct: number, vatDeductiblePct: number, source: 'supplier' | 'category' | 'default' }>('/api/expenses/deductible', {
     query: { supplierId: f.supplierId ?? undefined, supplier: name, categoryId: f.categoryId ?? undefined },
   }).catch(() => null)
-  if (!g || seq !== guessSeq) return
-  f.deductiblePct = g.deductiblePct
-  f.vatDeductiblePct = g.vatDeductiblePct
+  if (!g || seq !== guessSeq || f !== form.value) return
+  quiet(() => {
+    f.deductiblePct = g.deductiblePct
+    f.vatDeductiblePct = g.vatDeductiblePct
+  })
   learned.value = g.source === 'supplier' ? supplier.value?.name ?? name ?? null : null
 }
 
@@ -300,7 +321,7 @@ function applyScan(r: ScanReading) {
   f.issueDate = d.issueDate ?? f.issueDate
   f.dueDate = d.dueDate
   f.description = d.description
-  f.taxLines = d.taxLines.map(t => ({ base: t.base, vatRate: t.vatRate, vatAmount: t.vatAmount, manual: Math.abs(t.vatAmount - pctOf(t.base, t.vatRate)) > 0.004 }))
+  f.taxLines = d.taxLines.map(t => ({ base: t.base, vatRate: t.vatRate, vatAmount: t.vatAmount, manual: Math.abs(t.vatAmount - pctOf(t.base, t.vatRate)) > 0.004, surchargeRate: 0 }))
   f.irpfRate = d.irpfRate
   f.paid = d.paid ?? false
   if (d.paymentMethod) f.paymentMethod = d.paymentMethod
@@ -317,6 +338,7 @@ function applyScan(r: ScanReading) {
 }
 
 async function readFile(file: File) {
+  const n = loadSeq
   reading.value = true
   try {
     const body = new FormData()
@@ -324,6 +346,8 @@ async function readFile(file: File) {
     body.append('lastModified', String(file.lastModified))
     body.append('direction', 'received')
     const r = await $fetch<ScanReading>('/api/ai/read', { method: 'POST', body })
+    // Se cerró o se abrió otro gasto mientras leía
+    if (n !== loadSeq) return
     if (!r.data) {
       toast.info('No parece una factura', 'Guárdalo en el archivo trimestral desde Documentos')
       return
@@ -355,7 +379,7 @@ function onCreateSupplier(q: string) {
   creatingSupplier.value = true
 }
 async function onSupplierCreated(id: number) {
-  suppliers.value = await $fetch<Supplier[]>('/api/contacts', { query: { role: 'supplier', limit: 500 } }).catch(() => suppliers.value)
+  suppliers.value = await $fetch<Supplier[]>('/api/contacts', { query: { role: 'supplier' } }).catch(() => suppliers.value)
   form.value.supplierId = id
 }
 
@@ -370,6 +394,8 @@ function setBase(l: TaxLineForm, v: unknown) {
 
 function setRate(l: TaxLineForm, v: unknown) {
   l.vatRate = Number(v)
+  // El recargo va unido al tipo de IVA (21 % → 5,2 %)
+  if (l.surchargeRate) l.surchargeRate = SURCHARGE_BY_VAT[l.vatRate] ?? 0
   l.manual = false
   l.vatAmount = l.base == null ? null : autoVat(l)
 }
@@ -417,9 +443,10 @@ const totals = computed(() => {
   const lines = form.value.taxLines.filter(l => l.base != null)
   const taxBase = round2(lines.reduce((s, l) => s + round2(l.base!), 0))
   const vatTotal = round2(lines.reduce((s, l) => s + (l.vatAmount != null ? round2(l.vatAmount) : autoVat(l)), 0))
+  const surchargeTotal = round2(lines.reduce((s, l) => s + pctOf(l.base!, l.surchargeRate), 0))
   const irpfTotal = pctOf(taxBase, form.value.irpfRate)
   const vatDeductible = pctOf(vatTotal, form.value.vatDeductiblePct)
-  return { taxBase, vatTotal, irpfTotal, vatDeductible, total: round2(taxBase + vatTotal - irpfTotal) }
+  return { taxBase, vatTotal, surchargeTotal, irpfTotal, vatDeductible, total: round2(taxBase + vatTotal + surchargeTotal - irpfTotal) }
 })
 
 // ─── Opciones ───
@@ -451,6 +478,9 @@ const payrollTip = computed(() => form.value.kind === 'payroll' && form.value.ir
 
 // ─── Guardar / eliminar ───
 
+/** Campos con sitio para su error; el de los demás (IRPF, categoría, notas…) se dice en un aviso */
+const ERROR_FIELDS = ['supplierId', 'number', 'issueDate', 'dueDate', 'description', 'taxLines']
+
 async function save() {
   if (readOnly.value) return
   errors.value = {}
@@ -470,7 +500,7 @@ async function save() {
       dueDate: f.dueDate || null,
       categoryId: f.categoryId,
       description: f.description,
-      taxLines: lines.map(l => ({ base: l.base!, vatRate: l.vatRate, vatAmount: l.vatAmount ?? autoVat(l), surchargeRate: 0 })),
+      taxLines: lines.map(l => ({ base: l.base!, vatRate: l.vatRate, vatAmount: l.vatAmount ?? autoVat(l), surchargeRate: l.surchargeRate })),
       irpfRate: f.irpfRate,
       deductiblePct: f.deductiblePct,
       vatDeductiblePct: f.vatDeductiblePct,
@@ -497,8 +527,8 @@ async function save() {
     open.value = false
   }
   catch (err) {
-    const field = errorField(err)
-    if (field) errors.value[field.startsWith('taxLines') ? 'taxLines' : field] = errorMessage(err)
+    const field = errorField(err)?.split('.')[0]
+    if (field && ERROR_FIELDS.includes(field)) errors.value[field] = errorMessage(err)
     else toast.error('No se pudo guardar', errorMessage(err))
   }
   finally {
@@ -532,7 +562,7 @@ async function remove() {
 </script>
 
 <template>
-  <UiModal v-model="open" :title="readOnly ? 'Gasto' : isEdit ? 'Editar gasto' : 'Nuevo gasto'" :subtitle="readOnly ? 'Modo consulta' : isEdit ? undefined : 'Factura recibida, ticket o cuota.'" size="lg">
+  <UiModal v-model="open" :title="readOnly ? 'Gasto' : isEdit ? 'Editar gasto' : 'Nuevo gasto'" :subtitle="readOnly ? 'Modo consulta' : isEdit ? undefined : 'Factura recibida, ticket o cuota.'" size="lg" :before-close="beforeClose">
     <div v-if="loading" class="loading">
       <div class="skeleton" style="height: 38px" />
       <div class="sk-grid">
@@ -856,6 +886,10 @@ async function remove() {
                 <div class="totals-item">
                   <dt>IVA soportado</dt>
                   <dd class="num">+{{ eur(totals.vatTotal) }}</dd>
+                </div>
+                <div v-if="totals.surchargeTotal" class="totals-item">
+                  <dt>Recargo de equivalencia</dt>
+                  <dd class="num">+{{ eur(totals.surchargeTotal) }}</dd>
                 </div>
                 <div v-if="totals.irpfTotal" class="totals-item irpf-neg">
                   <dt>Retención IRPF ({{ num(form.irpfRate) }} %)</dt>
@@ -1482,7 +1516,7 @@ async function remove() {
 }
 
 .tip-btn:hover {
-  color: var(--brand-hover);
+  color: var(--text);
 }
 
 /* ─── Resumen Financiero Totales ─── */

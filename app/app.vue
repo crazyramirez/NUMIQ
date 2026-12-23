@@ -5,6 +5,7 @@ const { state: lock } = useAppLock()
 </script>
 
 <template>
+  <NuxtLoadingIndicator color="var(--brand)" :height="2" />
   <NuxtLayout v-if="!lock.locked || lock.revealed">
     <NuxtPage />
   </NuxtLayout>

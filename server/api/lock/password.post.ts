@@ -12,7 +12,7 @@ export default defineEventHandler(async (event) => {
   const user = await requireUser(event)
   const [row] = await useDb().select({ passwordHash: tables.users.passwordHash }).from(tables.users).where(eq(tables.users.id, user.id))
   const byEmail = `login:${user.email.toLowerCase()}`
-  const byIp = `login-ip:${getRequestIP(event, { xForwardedFor: true }) ?? 'ip'}`
+  const byIp = `login-ip:${ipKey(event)}`
   if (isRateLimited(byEmail, 8, 15 * 60_000) || isRateLimited(byIp, 30, 15 * 60_000)) {
     throw createError({ statusCode: 429, statusMessage: 'Demasiados intentos fallidos: espera 15 minutos' })
   }

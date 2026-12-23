@@ -257,16 +257,18 @@ export function taxIdsInText(text?: string | null): string[] {
   const t = (text ?? '').toUpperCase().replace(/(?<=[A-Z0-9])[.\-](?=[A-Z0-9])/g, '')
   const out = new Set<string>()
   for (const m of t.matchAll(/ES\d{2}[A-Z0-9]{3}([A-Z0-9]{9})(?![A-Z0-9])/g)) if (validateNif(m[1]!).valid) out.add(m[1]!)
-  for (const m of t.matchAll(/(?<![A-Z0-9])(?:ES)?(\d{8}[A-Z]|[XYZ]\d{7}[A-Z]|[ABCDEFGHJNPQRSUVW]\d{7}[0-9A-J])(?![A-Z0-9])/g)) {
+  for (const m of t.matchAll(/(?<![A-Z0-9])(?:ES)?(\d{8}[A-Z]|[XYZKLM]\d{7}[A-Z]|[ABCDEFGHJNPQRSUVW]\d{7}[0-9A-J])(?![A-Z0-9])/g)) {
     if (validateNif(m[1]!).valid) out.add(m[1]!)
   }
   return [...out]
 }
 
-/** ¿Cuadra el dígito de control del IBAN? (ISO 13616, módulo 97) */
+/** ¿IBAN con la longitud de su país y su dígito de control? (ISO 13616, módulo 97) */
 export function validIban(raw?: string | null) {
   const iban = (raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false
+  const length = IBAN_LENGTHS[iban.slice(0, 2)]
+  if (length && iban.length !== length) return false
   const digits = `${iban.slice(4)}${iban.slice(0, 4)}`.replace(/[A-Z]/g, ch => String(ch.charCodeAt(0) - 55))
   let rest = 0
   for (const d of digits) rest = (rest * 10 + Number(d)) % 97
@@ -395,3 +397,8 @@ export class ImportDuplicateIndex<T> {
     return likely
   }
 }
+
+const IBAN_LENGTHS: Readonly<Record<string, number>> = Object.freeze({
+  ES: 24, PT: 25, FR: 27, DE: 22, IT: 27, GB: 22, IE: 22, NL: 18, BE: 16, LU: 20, AT: 20, CH: 21, AD: 24, PL: 28, SE: 24, DK: 18,
+  FI: 18, NO: 15, GR: 27, CZ: 24, SK: 24, HU: 28, RO: 24, BG: 22, HR: 21, SI: 19, EE: 20, LV: 21, LT: 20, MT: 31, CY: 28, MC: 27, GI: 23,
+})

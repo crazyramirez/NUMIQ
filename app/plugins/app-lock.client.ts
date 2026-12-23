@@ -21,13 +21,39 @@ export default defineNuxtPlugin(() => {
   // Lo que el servidor rechaza por el bloqueo (423) espera al desbloqueo y se repite: nada se pierde ni avisa
   // de un error. Por fetch y no por $fetch: useFetch usa su propia copia de $fetch, pero todo pasa por aquí
   const nativeFetch = window.fetch.bind(window)
+  const session = useUserSession()
+  const { me } = useMe()
+  const router = useRouter()
+  let leaving = false
+
+  /** La sesión ya no vale (caducó o se cerró desde otro dispositivo): a la entrada, y de vuelta aquí al entrar */
+  async function signedOut() {
+    if (leaving || !session.loggedIn.value) return
+    leaving = true
+    try {
+      const back = router.currentRoute.value.fullPath
+      await session.clear().catch(() => null)
+      me.value = null
+      await router.replace({ path: '/login', query: back !== '/' && !back.startsWith('/login') ? { r: back } : undefined })
+      useToast().info('Tu sesión se ha cerrado', 'Vuelve a entrar para seguir donde estabas.')
+    }
+    finally {
+      leaving = false
+    }
+  }
+
   window.fetch = async (input, init) => {
     // Una Request con cuerpo solo se puede enviar una vez: la copia es para repetirla
     const again = input instanceof Request ? input.clone() : input
     const res = await nativeFetch(input, init)
-    if (res.status !== 423) return res
+    if (res.status !== 423 && res.status !== 401) return res
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href)
     if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return res
+    if (res.status === 401) {
+      // Al entrar, un 401 es una contraseña equivocada, no una sesión caducada
+      if (!/^\/api\/(?:_?auth|passkeys\/authenticate|public)(?:\/|$)/.test(url.pathname)) void signedOut()
+      return res
+    }
     appLock.lock()
     await appLock.untilUnlocked()
     return nativeFetch(again, init)

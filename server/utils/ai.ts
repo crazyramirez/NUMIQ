@@ -17,9 +17,18 @@ export function aiSettings() {
 /** ¿Tiene clave de OpenAI quien hace la petición (suya o del titular de la empresa)? */
 export const aiEnabled = async () => !!(await currentAiKey())
 
-/** Corta la petición si quien la hace no tiene clave de OpenAI */
+/** Corta la petición si quien la hace no tiene clave de OpenAI o ha pedido demasiado seguido */
 export async function requireAi(message = MISSING_AI_KEY) {
   if (!(await aiEnabled())) throw createError({ statusCode: 503, statusMessage: message })
+  limitAi()
+}
+
+/**
+ * Tope de peticiones con IA por persona y por empresa: un bucle o una cuenta robada no gastan la clave del
+ * titular sin freno. Muy por encima de escanear una carpeta entera de facturas.
+ */
+export function limitAi() {
+  limitUse('ai', currentAiScope(), 300, 10 * 60_000, 'Has usado mucho la IA en poco tiempo: espera unos minutos y sigue donde lo dejaste')
 }
 
 export type AiPart =

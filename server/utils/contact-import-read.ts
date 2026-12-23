@@ -91,7 +91,9 @@ function tabularFormat(text: string): 'tsv' | 'csv' | null {
 function textChunks(text: string, size = 12_000) {
   const out: string[] = []
   let cur = ''
-  for (const line of text.split(/\r?\n/)) {
+  // Una línea más larga que un trozo (texto sin saltos) también se parte
+  const lines = text.split(/\r?\n/).flatMap(l => (l.length <= size ? [l] : Array.from({ length: Math.ceil(l.length / size) }, (_, i) => l.slice(i * size, (i + 1) * size))))
+  for (const line of lines) {
     if (cur.length + line.length > size && cur) {
       out.push(cur)
       cur = ''
@@ -263,18 +265,26 @@ const looksNif = (v: string) => {
   const n = normalizeNif(v).replace(/^(NIF|CIF|DNI|NIE)/, '')
   return /^(ES)?([0-9XYZ]\d{7}[A-Z]|[A-W]\d{7}[0-9A-J]|\d{7,8}[A-Z]?)$/.test(n) || looksLikeEuVat(n)
 }
-const looksEmail = (v: string) => /[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(v)
+// Trozo a trozo entre arrobas: con una sola expresión, una celda larga sin arroba se recorre entera desde cada letra
+const looksEmail = (v: string) => v.includes('@') && v.split(/\s/).some((word) => {
+  const parts = word.split('@')
+  return parts.some((p, i) => i > 0 && !!parts[i - 1] && /^[^@]+\.[a-z]{2,}/i.test(p))
+})
 const looksPostal = (v: string) => /^\d{4,5}$/.test(v.replace(/[\s.]/g, ''))
-const looksPhone = (v: string) => /^(\+|00)?[\d\s().-]{9,}$/.test(v.trim()) && /^(\+|00)?\D*(34)?\D*[6789]/.test(v.trim()) && v.replace(/\D/g, '').length >= 9 && v.replace(/\D/g, '').length <= 15
+const looksPhone = (v: string) => v.length <= 60 && /^(\+|00)?[\d\s().-]{9,}$/.test(v.trim()) && /^(\+|00)?\D*(34)?\D*[6789]/.test(v.trim()) && v.replace(/\D/g, '').length >= 9 && v.replace(/\D/g, '').length <= 15
 const looksIban = (v: string) => /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(v.toUpperCase().replace(/[\s-]/g, '')) || /^\d{20}$/.test(v.replace(/[\s-]/g, ''))
 const looksWeb = (v: string) => /^(https?:\/\/|www\.)\S+$/i.test(v.trim())
 
+/** Para saber qué hay en una columna basta el principio de cada celda; en la ficha no cabe más de esto */
+const STAT_CHARS = 300
+const FIELD_CHARS = 5000
+
 /** Qué tipo de dato tiene cada columna: comprueba lo que dice la IA y sirve cuando no hay IA */
-function columnStats(sheet: SheetData): ColumnStat[] {
+export function columnStats(sheet: SheetData): ColumnStat[] {
   const width = Math.min(Math.max(...sheet.rows.slice(0, 2000).map(r => r.length), 0), 80)
   const rows = sheet.rows.slice(0, 2000)
   return Array.from({ length: width }, (_, j) => {
-    const values = rows.map(r => r[j]).filter(v => v != null).map(v => cellText(v).trim()).filter(Boolean)
+    const values = rows.map(r => r[j]).filter(v => v != null).map(v => cellText(v).trim().slice(0, STAT_CHARS)).filter(Boolean)
     const n = values.length || 1
     const share = (fn: (v: string) => boolean) => values.filter(fn).length / n
     return {
@@ -374,7 +384,7 @@ function sheetContacts(sheet: SheetData, m: ContactSheetMapping, label: string):
     const get = (k: ContactColumn) => {
       const j = m.columns[k]
       const v = j == null ? null : row[j]
-      return v == null ? null : cellText(v).trim() || null
+      return v == null ? null : cellText(v).trim().slice(0, FIELD_CHARS) || null
     }
     const join = (sep: string, ...keys: ContactColumn[]) => keys.map(get).filter(Boolean).join(sep) || null
     const person = join(' ', 'firstName', 'lastName')
@@ -399,7 +409,7 @@ function sheetContacts(sheet: SheetData, m: ContactSheetMapping, label: string):
         get('notes'),
         get('code') ? `Código en el programa anterior: ${get('code')}` : null,
         get('fax') ? `Fax: ${get('fax')}` : null,
-        ...m.extra.map(e => (row[e.column] != null && cellText(row[e.column]!).trim() ? `${e.label}: ${cellText(row[e.column]!).trim()}` : null)),
+        ...m.extra.map(e => (row[e.column] != null && cellText(row[e.column]!).trim() ? `${e.label}: ${cellText(row[e.column]!).trim().slice(0, FIELD_CHARS)}` : null)),
       ].filter(Boolean).join('\n') || null,
     }
     if (!draft.name && !draft.tradeName && !draft.nif && !draft.email) continue

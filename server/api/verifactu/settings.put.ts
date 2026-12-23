@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 
 const schema = z.object({
@@ -13,8 +12,7 @@ export default defineEventHandler(async (event) => {
   if (input.environment === 'production' && !(await currentCertificate(company.id))) {
     throw createError({ statusCode: 409, statusMessage: 'Sube primero tu certificado digital para enviar a la AEAT' })
   }
-  const settings = { ...(company.settings ?? {}), verifactu: input }
-  await useDb().update(tables.companies).set({ settings }).where(eq(tables.companies.id, company.id))
+  await updateCompanySettings(company.id, () => ({ verifactu: input }))
   await audit(event, { companyId: company.id, userId: user.id, action: 'verifactu.settings', data: input })
   return { settings: input }
 })

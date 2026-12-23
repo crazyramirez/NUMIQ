@@ -8,12 +8,20 @@ export type NifKind = 'dni' | 'nie' | 'cif'
 const DNI_LETTERS = 'TRWAGMYFPDXBNJZSQVHLCKE'
 const CIF_LETTERS = 'JABCDEFGHI'
 
+/** «ES» delante de un NIF español: así se escribe el NIF-IVA (ESB12345674), pero el NIF es lo de detrás */
+const ES_PREFIX = /^ES(?=(?:\d{8}|[XYZKLM]\d{7})[A-Z]$|[ABCDEFGHJNPQRSUVW]\d{7}[0-9A-J]$)/
+
 export function normalizeNif(raw: string) {
-  return raw.toUpperCase().replace(/[\s.\-/]/g, '')
+  return raw.toUpperCase().replace(/[\s.\-/]/g, '').replace(ES_PREFIX, '')
 }
 
 export function validateNif(raw: string | null | undefined): { valid: boolean, kind?: NifKind, value: string } {
   const value = normalizeNif(raw ?? '')
+
+  // NIF K, L y M: menores sin DNI, españoles no residentes y extranjeros sin NIE. Letra del DNI sobre las 7 cifras
+  if (/^[KLM]\d{7}[A-Z]$/.test(value)) {
+    return { valid: DNI_LETTERS[Number(value.slice(1, 8)) % 23] === value[8], kind: 'dni', value }
+  }
 
   // DNI: 8 cifras + letra
   if (/^\d{8}[A-Z]$/.test(value)) {

@@ -129,7 +129,7 @@ export function provideCalendarMenus(api: CalendarMenuApi) {
     if (it.layer === 'income') return { label: 'Abrir la factura', icon: 'ph:receipt' }
     if (it.layer === 'expense') return { label: 'Abrir el gasto', icon: 'ph:wallet' }
     if (it.layer === 'quote') return { label: 'Abrir el presupuesto', icon: 'ph:file-text' }
-    if (it.layer === 'tax') return { label: 'Preparar los modelos', icon: 'ph:bank' }
+    if (it.layer === 'tax') return { label: settled(it) || !it.status ? 'Ver en Impuestos' : 'Preparar los modelos', icon: 'ph:bank' }
     if (it.layer === 'recurring') return { label: 'Ver la programación', icon: 'ph:arrows-clockwise' }
     if (it.layer === 'event') return { label: 'Ver el contacto', icon: 'ph:user' }
     return { label: 'Abrir', icon: 'ph:arrow-right' }

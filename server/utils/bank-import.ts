@@ -49,13 +49,14 @@ async function columnsWithAi(sheets: SheetData[]): Promise<ParsedStatement | nul
   }, data.dateOrder)
 }
 
-export async function readStatement(file: { name: string, data: Buffer }): Promise<ParsedStatement> {
+/** Un extracto por cuenta: el Norma 43 puede traer varias en el mismo archivo */
+export async function readStatement(file: { name: string, data: Buffer }): Promise<ParsedStatement[]> {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
   if (!isSheetExt(ext) || ext === 'csv') {
     const text = decodeText(file.data)
     if (isNorma43(text)) {
       const parsed = parseNorma43(text)
-      if (parsed.rows.length) return parsed
+      if (parsed.length) return parsed
     }
   }
   let sheets: SheetData[]
@@ -68,7 +69,7 @@ export async function readStatement(file: { name: string, data: Buffer }): Promi
   let parsed = parseMoneyManager(sheets) ?? parseBankSheets(sheets)
   if (!parsed && await aiEnabled()) parsed = await columnsWithAi(sheets).catch(() => null)
   if (!parsed?.rows.length) throw createError({ statusCode: 422, statusMessage: BAD_FILE })
-  return parsed
+  return [parsed]
 }
 
 /**
@@ -76,16 +77,24 @@ export async function readStatement(file: { name: string, data: Buffer }): Promi
  * que ya estaban (extractos solapados), actualiza el saldo y busca a qué corresponde cada movimiento nuevo.
  */
 export async function importStatement(company: Company, file: { name: string, data: Buffer }, opts: { accountId?: number | null, accountName?: string | null }) {
-  const parsed = await readStatement(file)
-  if (parsed.format !== 'moneymanager') return importParsed(company, parsed, opts)
-  // Money Manager trae todas sus cuentas en un archivo: cada una va a la suya (la del mismo nombre o una nueva)
-  const groups = new Map<string, BankRow[]>()
-  for (const r of parsed.rows) groups.set(r.account ?? '', [...groups.get(r.account ?? '') ?? [], r])
-  if (groups.size > 1 && (opts.accountId || opts.accountName)) {
-    throw createError({ statusCode: 409, statusMessage: `Este archivo de Money Manager trae varias cuentas (${[...groups.keys()].map(n => n || 'sin nombre').join(', ')}). Elige «Detectar la cuenta» y cada una irá a la suya.` })
-  }
+  const statements = await readStatement(file)
+  const parsed = statements[0]!
   const results = []
-  for (const [label, rows] of groups) results.push(await importParsed(company, { ...parsed, rows }, { ...opts, label: label || null }))
+  if (parsed.format === 'moneymanager') {
+    // Money Manager trae todas sus cuentas en un archivo: cada una va a la suya (la del mismo nombre o una nueva)
+    const groups = new Map<string, BankRow[]>()
+    for (const r of parsed.rows) groups.set(r.account ?? '', [...groups.get(r.account ?? '') ?? [], r])
+    if (groups.size > 1 && (opts.accountId || opts.accountName)) {
+      throw createError({ statusCode: 409, statusMessage: `Este archivo de Money Manager trae varias cuentas (${[...groups.keys()].map(n => n || 'sin nombre').join(', ')}). Elige «Detectar la cuenta» y cada una irá a la suya.` })
+    }
+    for (const [label, rows] of groups) results.push(await importParsed(company, { ...parsed, rows }, { ...opts, label: label || null }))
+  }
+  else {
+    if (statements.length > 1 && (opts.accountId || opts.accountName)) {
+      throw createError({ statusCode: 409, statusMessage: `Este archivo trae ${statements.length} cuentas (${statements.map(s => (s.iban ? `··· ${s.iban.slice(-4)}` : 'sin IBAN')).join(', ')}). Elige «Detectar la cuenta» y cada una irá a la suya.` })
+    }
+    for (const s of statements) results.push(await importParsed(company, s, opts))
+  }
   const first = results[0]!
   return {
     ...first,

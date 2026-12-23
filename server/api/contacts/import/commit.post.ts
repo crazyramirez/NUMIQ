@@ -38,6 +38,6 @@ const schema = z.object({
 export default defineEventHandler(async (event) => {
   const { company, user } = await requireCompany(event)
   const { rows, files } = await readInput(event, schema)
-  const ip = getRequestIP(event, { xForwardedFor: true })?.slice(0, 45) ?? null
+  const ip = clientIp(event)
   return commitContactImport(company, user.id, rows, files, ip)
 })

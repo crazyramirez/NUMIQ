@@ -38,9 +38,7 @@ function setPageRef(el: any, num: number) {
 }
 
 // Inicializar el worker una sola vez
-if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
-}
+usePdfWorker()
 
 async function loadAndRender() {
   const ticket = ++renderTicket
@@ -65,8 +63,8 @@ async function loadAndRender() {
   try {
     const loadingTask = pdfjsLib.getDocument(
       props.data
-        ? { data: props.data, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.4.299/cmaps/', cMapPacked: true }
-        : { url: props.url!, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.4.299/cmaps/', cMapPacked: true },
+        ? { data: props.data, cMapUrl: '/pdfjs/cmaps/', cMapPacked: true }
+        : { url: props.url!, cMapUrl: '/pdfjs/cmaps/', cMapPacked: true },
     )
 
     const doc = await loadingTask.promise

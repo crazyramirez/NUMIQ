@@ -21,7 +21,7 @@ interface PublicDoc {
 const route = useRoute()
 const toast = useToast()
 const token = String(route.params.token ?? '')
-const { data, error } = await useFetch<PublicDoc>(`/api/public/doc/${token}/info`)
+const { data, error, status: loadState, refresh } = await useFetch<PublicDoc>(`/api/public/doc/${token}/info`)
 
 const brand = computed(() => (data.value ? data.value.company.tradeName || data.value.company.legalName : ''))
 const kindLabel = computed(() => KIND_LABEL[data.value?.doc.kind ?? 'invoice'] ?? 'Documento')
@@ -195,6 +195,13 @@ async function copy(key: string, text: string) {
         <span>Facturación con <a href="/" class="numiq">NUMIQ</a></span>
       </footer>
     </template>
+
+    <div v-else-if="error && ![400, 404, 410].includes(error.statusCode ?? 0)" class="missing rise" role="alert">
+      <span class="miss-ic" aria-hidden="true"><Icon name="ph:cloud-warning" /></span>
+      <h1>No hemos podido abrir el documento</h1>
+      <p>El enlace es correcto, pero ahora mismo no llegamos a él. {{ isOffline(error) ? 'Comprueba tu conexión e inténtalo de nuevo.' : 'Inténtalo de nuevo en unos segundos.' }}</p>
+      <UiButton icon="ph:arrow-clockwise" :loading="loadState === 'pending'" @click="refresh()">Reintentar</UiButton>
+    </div>
 
     <div v-else-if="error" class="missing rise">
       <span class="miss-ic" aria-hidden="true"><Icon name="ph:link-break" /></span>

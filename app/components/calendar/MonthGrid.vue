@@ -76,7 +76,7 @@ const weeks = computed<Week[]>(() => {
       // Puntos: un color por capa, como mucho 4; los plazos largos van como franja
       const colors = [...new Set([...list, ...multi.filter(i => i.type !== 'window' && onDay(i, d))].map(i => i.color))]
       dotList.push(colors.slice(0, 4))
-      const win = multi.find(i => i.type === 'window' && onDay(i, d) && i.status !== 'done')
+      const win = multi.find(i => i.type === 'window' && onDay(i, d) && !settled(i))
       band.push(win ? win.color : null)
     }
     out.push({ days, segments: segments.filter(s => s.lane < MAX_LANES), lanes, singles, more, dots: dotList, band })
@@ -92,7 +92,7 @@ const isWeekend = (i: number) => i >= 5
 const holidayOf = (d: string) => props.items.find(i => i.layer === 'holiday' && i.date === d)
 
 const chipStyle = (it: CalendarItem) => ({ '--c': calColor(it.color) })
-const solid = (it: CalendarItem) => it.layer === 'tax' && it.type === 'deadline' && it.status !== 'done'
+const solid = (it: CalendarItem) => it.layer === 'tax' && it.type === 'deadline' && !!it.status && !settled(it)
 
 function label(it: CalendarItem) {
   const t = timeRange(it)
@@ -177,7 +177,7 @@ function onDragEnd() {
             :key="s.item.id"
             type="button"
             class="bar"
-            :class="{ head: s.head, tail: s.tail, done: s.item.status === 'done', late: s.item.status === 'overdue', win: s.item.type === 'window' }"
+            :class="{ head: s.head, tail: s.tail, done: settled(s.item), late: s.item.status === 'overdue', win: s.item.type === 'window' }"
             :style="{ ...chipStyle(s.item), gridColumn: `${s.col} / span ${s.span}`, gridRow: s.lane + 2 }"
             :title="label(s.item)"
             :draggable="draggable(s.item)"
@@ -196,7 +196,7 @@ function onDragEnd() {
               :key="it.id"
               type="button"
               class="chip"
-              :class="{ solid: solid(it), done: it.status === 'done', late: it.status === 'overdue', hol: it.layer === 'holiday', task: it.type === 'task', drag: dragging?.id === it.id }"
+              :class="{ solid: solid(it), done: settled(it), late: it.status === 'overdue', hol: it.layer === 'holiday', task: it.type === 'task', drag: dragging?.id === it.id }"
               :style="chipStyle(it)"
               :title="label(it)"
               :draggable="draggable(it)"

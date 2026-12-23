@@ -84,7 +84,7 @@ const approvalFilter = useQueryState<'pending' | 'rejected' | null>('aprobacion'
 const { me, readOnly } = useMe()
 const canApprove = computed(() => ['owner', 'admin'].includes(me.value?.company?.role ?? ''))
 
-const { data, status: fetchStatus, refresh: refreshList } = useFetch<ExpenseRow[]>('/api/expenses', {
+const { data, status: fetchStatus, error: loadError, refresh: refreshList } = useFetch<ExpenseRow[]>('/api/expenses', {
   key: 'expenses',
   query: computed(() => ({
     status: status.value,
@@ -94,6 +94,7 @@ const { data, status: fetchStatus, refresh: refreshList } = useFetch<ExpenseRow[
     categoryId: categoryId.value ?? undefined,
     deductible: deductible.value === 'all' ? undefined : deductible.value,
     approval: approvalFilter.value ?? undefined,
+    limit: LIST_LIMIT,
   })),
   lazy: true,
 })
@@ -116,7 +117,7 @@ const filtersActive = computed(() => status.value !== 'all' || !!q.value.trim() 
 const outstanding = computed(() => (status.value === 'review' ? 'review' : 'pending'))
 const { data: outstandingAll, refresh: refreshOutstanding } = useFetch<ExpenseRow[]>('/api/expenses', {
   key: 'expenses-outstanding',
-  query: computed(() => ({ status: outstanding.value, limit: 1000 })),
+  query: computed(() => ({ status: outstanding.value, limit: LIST_LIMIT })),
   lazy: true,
   server: false,
 })
@@ -148,16 +149,26 @@ watch(canApprove, v => v && refreshPending(), { immediate: true })
 const toApprove = computed(() => (canApprove.value ? pendingApproval.value?.length ?? 0 : 0))
 
 const approvalBusy = ref<string | null>(null)
-async function decide(ids: number[], decision: 'approve' | 'reject') {
-  let reason: string | null = null
-  if (decision === 'reject') {
-    reason = window.prompt('¿Por qué lo rechazas? (lo verá quien lo registró)', '') ?? null
-    if (reason === null) return
-  }
+// Rechazar: el motivo se escribe en una ventana (lo verá quien registró el gasto)
+const rejectOpen = ref(false)
+const rejectIds = ref<number[]>([])
+const rejectReason = ref('')
+const rejectFormId = useId()
+
+function decide(ids: number[], decision: 'approve' | 'reject') {
+  if (decision === 'approve') return sendDecision(ids, 'approve')
+  rejectIds.value = ids
+  rejectReason.value = ''
+  rejectOpen.value = true
+}
+
+async function sendDecision(ids: number[], decision: 'approve' | 'reject', reason: string | null = null) {
+  if (approvalBusy.value) return
   approvalBusy.value = `${decision}-${ids.length === 1 ? ids[0] : 'bulk'}`
   try {
     const r = await $fetch<{ done: number }>('/api/expenses/approvals', { method: 'POST', body: { ids, decision, reason } })
     toast.success(decision === 'approve' ? `${r.done === 1 ? 'Gasto aprobado' : `${r.done} gastos aprobados`}` : `${r.done === 1 ? 'Gasto rechazado' : `${r.done} gastos rechazados`}`, decision === 'approve' ? 'Ya cuentan en impuestos e informes.' : 'Avisamos a quien lo registró.')
+    rejectOpen.value = false
     stopSelecting()
     await Promise.all([refresh(), refreshPending()])
   }
@@ -796,6 +807,7 @@ function savePartial() {
     </section>
 
     <UiPeriodNote v-if="elsewhere" :text="elsewhere.text" :amount="elsewhere.amount" action="Ver todos" @show="showElsewhere" />
+    <UiLimitNote :count="data?.length ?? 0" />
 
     <UiCard padding="none" class="rise" style="--i: 1">
       <div class="toolbar">
@@ -835,6 +847,8 @@ function savePartial() {
           <div class="skeleton" style="width: 80px; height: 12px" />
         </div>
       </div>
+
+      <UiLoadError v-else-if="loadError && !data" bare title="No hemos podido cargar los gastos" :error="loadError" @retry="refresh()" />
 
       <UiEmpty
         v-else-if="!rows.length && !filtersActive"
@@ -1056,6 +1070,16 @@ function savePartial() {
       <template #footer>
         <UiButton @click="partialOpen = false">Cancelar</UiButton>
         <UiButton type="submit" :form="partialId" variant="primary" icon="ph:check-bold">Aplicar</UiButton>
+      </template>
+    </UiModal>
+
+    <UiModal v-model="rejectOpen" :title="rejectIds.length === 1 ? 'Rechazar gasto' : `Rechazar ${plural(rejectIds.length)}`" subtitle="No contará en impuestos ni informes, y avisaremos a quien lo registró" size="sm">
+      <form :id="rejectFormId" novalidate @submit.prevent="sendDecision(rejectIds, 'reject', rejectReason.trim() || null)">
+        <UiTextarea v-model="rejectReason" label="¿Por qué lo rechazas?" placeholder="Ej. Falta el justificante" hint="Opcional. Lo verá quien lo registró" rows="3" maxlength="300" />
+      </form>
+      <template #footer>
+        <UiButton :disabled="!!approvalBusy" @click="rejectOpen = false">Cancelar</UiButton>
+        <UiButton type="submit" :form="rejectFormId" variant="danger" icon="ph:x-bold" :loading="!!approvalBusy">Rechazar</UiButton>
       </template>
     </UiModal>
 

@@ -238,9 +238,13 @@ function load() {
   original.value = JSON.stringify(form.value)
   errors.value = {}
 }
-watch(company, load, { immediate: true })
+// Solo la primera vez: tras un guardado automático, recargar el formulario se comería lo que se está escribiendo
+watch(company, () => {
+  if (!form.value) load()
+}, { immediate: true })
 
 const dirty = computed(() => !!form.value && JSON.stringify(form.value) !== original.value)
+useUnsavedGuard(() => dirty.value && canManage.value)
 
 const nifCheck = computed(() => {
   const v = form.value?.nif?.trim()
@@ -275,8 +279,21 @@ const nullIfEmpty = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? 
 const autoSaving = ref(false)
 const lastSaved = ref<Date | null>(null)
 
+/** Los guardados van de uno en uno: así una respuesta lenta no pisa a otra más nueva */
+let running: Promise<void> | null = null
+
 async function save(silent: boolean | Event = false) {
-  const isSilent = typeof silent === 'boolean' ? silent : false
+  while (running) await running
+  running = send(silent === true)
+  try {
+    await running
+  }
+  finally {
+    running = null
+  }
+}
+
+async function send(isSilent: boolean) {
   if (!form.value || !dirty.value) return
   if (nifError.value) {
     if (!isSilent) section.value = 'empresa'
@@ -286,6 +303,8 @@ async function save(silent: boolean | Event = false) {
   if (isSilent) autoSaving.value = true
   errors.value = {}
   const f = form.value
+  // Lo que se envía ahora: si se sigue escribiendo mientras tanto, eso queda pendiente para el siguiente guardado
+  const sent = JSON.stringify(f)
   const body = {
     ...Object.fromEntries(Object.entries(f).map(([k, v]) => [k, nullIfEmpty(v)])),
     legalName: f.legalName,
@@ -297,10 +316,12 @@ async function save(silent: boolean | Event = false) {
   }
   try {
     await $fetch('/api/companies/current', { method: 'PATCH', body })
-    original.value = JSON.stringify(form.value)
+    original.value = sent
     lastSaved.value = new Date()
     if (!isSilent) toast.success('Cambios guardados')
     await Promise.all([refresh(), refreshMe()])
+    // Al guardar a mano, el formulario muestra los datos como han quedado (NIF en mayúsculas, sin espacios de más…)
+    if (!isSilent && !dirty.value) load()
   }
   catch (err) {
     const field = errorField(err)
@@ -336,10 +357,11 @@ function discard() {
 onBeforeRouteLeave(async (to, from) => {
   if (dirty.value && canManage.value && !nifError.value && form.value?.legalName?.trim()) {
     await save(true)
-    return true
   }
   if (!dirty.value || to.path === from.path) return true
-  return confirm({ title: '¿Salir sin guardar?', body: 'Tienes cambios en los ajustes de la empresa que se perderán.', confirmLabel: 'Salir sin guardar', danger: true })
+  const ok = await confirm({ title: '¿Salir sin guardar?', body: 'Hay cambios en los ajustes de la empresa que no se han guardado y se perderán.', confirmLabel: 'Salir sin guardar', danger: true })
+  if (ok) discardUnsavedChanges()
+  return ok
 })
 
 /** El diseño guarda su color como color de marca: el formulario de empresa lo adopta sin quedar "con cambios" */
@@ -703,7 +725,7 @@ function onDesignSaved(accent: string) {
 
         <p v-if="seriesForm.issuedCount > 0" class="note-box info">
           <Icon name="ph:info" aria-hidden="true" />
-          <span>Esta serie ya tiene <strong>{{ seriesForm.issuedCount }}</strong> documento(s) emitido(s). El próximo número debe ser mayor que {{ seriesForm.maxIssuedSequence }}.</span>
+          <span>Esta serie ya tiene <strong>{{ plural(seriesForm.issuedCount, 'documento emitido', 'documentos emitidos') }}</strong>. El próximo número debe ser mayor que {{ seriesForm.maxIssuedSequence }}.</span>
         </p>
       </form>
 
@@ -1051,7 +1073,7 @@ fieldset {
 }
 
 .status-indicator.saving {
-  color: var(--brand);
+  color: var(--brand-text);
   background: var(--brand-soft);
 }
 

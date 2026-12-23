@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 
 /**
  * Aviso de plazos de impuestos: a 5 días y el último día, si queda algún modelo sin presentar.
@@ -7,6 +7,9 @@ import { and, eq, inArray } from 'drizzle-orm'
  */
 const EVERY_MS = 60 * 60_000
 const FIRST_RUN_MS = 90_000
+
+const daysLeft = (end: string, today: string) => Math.round((Date.parse(`${end}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / 86_400_000)
+const noticeKey = (d: FiscalDeadline, days: number) => `deadline:${d.period}:${d.title}:${days <= 1 ? 'last' : 'soon'}`
 
 export default defineNitroPlugin((nitro) => {
   if (import.meta.prerender || process.env.NUXT_PUSH_DEADLINES_DISABLED === 'true') return
@@ -31,30 +34,24 @@ export default defineNitroPlugin((nitro) => {
         const settings = (company.settings ?? {}) as { pushSent?: Record<string, string> }
         const sent = { ...(settings.pushSent ?? {}) }
         let changed = false
-        for (const d of upcomingDeadlines(now, kind, 3)) {
-          const days = Math.round((Date.parse(`${d.end}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / 86_400_000)
-          if (days < 0 || days > 5 || d.start > today) continue
-          const step = days <= 1 ? 'last' : 'soon'
-          const key = `deadline:${d.period}:${d.title}:${step}`
-          if (sent[key]) continue
-          // ¿Queda algo por presentar de ese plazo?
-          const m = /^([1-4])T (\d{4})$/.exec(d.period)
-          const period = m ? `${m[1]}T` : d.period.length === 4 ? '0A' : d.period.slice(0, 2)
-          const year = m ? Number(m[2]) : Number(d.period.slice(-4))
-          const filed = await db.select({ model: tables.taxFilings.model }).from(tables.taxFilings)
-            .where(and(eq(tables.taxFilings.companyId, company.id), eq(tables.taxFilings.year, year), eq(tables.taxFilings.period, period), inArray(tables.taxFilings.status, ['filed', 'paid'])))
-          const pending = d.models.filter(x => !filed.some(f => f.model === x))
-          if (!pending.length) continue
+        const near = upcomingDeadlines(now, kind, 8).filter((d) => {
+          const days = daysLeft(d.end, today)
+          return days <= 5 && d.start <= today && !sent[noticeKey(d, days)]
+        })
+        // Solo se avisa de lo que de verdad le toca a la empresa y no consta presentado
+        for (const d of await deadlineStates(company, near, today)) {
+          if (!d.pending.length) continue
+          const days = daysLeft(d.end, today)
           await notifyCompany(company.id, {
             title: days <= 0 ? `Hoy acaba el plazo: ${d.title}` : days === 1 ? `Mañana acaba el plazo: ${d.title}` : `Quedan ${days} días: ${d.title}`,
-            body: `Modelos ${pending.join(', ')} · ${d.period}. Ciérralo paso a paso en NUMIQ.`,
-            url: m ? `/impuestos/cerrar?anio=${year}&t=${m[1]}` : '/impuestos',
-            tag: `deadline-${d.period}`,
+            body: `${d.pending.length === 1 ? 'Modelo' : 'Modelos'} ${d.pending.join(', ')} · ${d.period}. ${d.quarter ? 'Ciérralo paso a paso en NUMIQ.' : 'Prepáralo en NUMIQ.'}`,
+            url: d.quarter ? `/impuestos/cerrar?anio=${d.year}&t=${d.quarter}` : `/impuestos?anio=${d.year}`,
+            tag: `deadline-${d.period}-${d.models[0]}`,
           })
-          sent[key] = new Date().toISOString()
+          sent[noticeKey(d, days)] = new Date().toISOString()
           changed = true
         }
-        if (changed) await db.update(tables.companies).set({ settings: { ...settings, pushSent: sent } }).where(eq(tables.companies.id, company.id))
+        if (changed) await updateCompanySettings(company.id, () => ({ pushSent: sent }))
       }
     }
     catch (err) {

@@ -76,7 +76,7 @@ const pageSize = usePageSize()
 watch(pageSize, (n, old) => (page.value = Math.floor(((page.value - 1) * old) / n) + 1))
 
 const query = computed(() => ({ status: status.value, account: account.value ?? undefined, q: qDebounced.value || undefined, page: page.value, size: pageSize.value }))
-const { data, refresh, status: loadStatus } = await useFetch<BankData>('/api/bank', { query, lazy: true })
+const { data, refresh, status: loadStatus, error: loadError } = await useFetch<BankData>('/api/bank', { query, lazy: true })
 const firstLoad = computed(() => loadStatus.value === 'pending' && !data.value)
 const accounts = computed(() => data.value?.accounts ?? [])
 const totalBalance = computed(() => accounts.value.reduce((s, a) => s + a.balance, 0))
@@ -491,6 +491,11 @@ const confidenceTone = (c: number) => (c >= 85 ? 'high' : c >= 65 ? 'mid' : 'low
 const ibanTail = (iban: string | null) => (iban ? `${iban.slice(0, 4)} ···· ${iban.slice(-4)}` : 'Sin IBAN')
 const linkTo = (l: NonNullable<Tx['link']>) => (l.kind === 'invoice' ? `/facturas/${l.id}` : `/gastos?ver=${l.id}`)
 const pages = computed(() => pageCount(data.value?.total ?? 0, data.value?.pageSize))
+// Al conciliar o borrar lo último de la página (o abrir un enlace antiguo), a la última que queda
+watch(data, (d) => {
+  const last = d ? Math.max(1, pageCount(d.total, d.pageSize)) : 0
+  if (last && page.value > last) page.value = last
+}, { immediate: true })
 </script>
 
 <template>
@@ -512,6 +517,8 @@ const pages = computed(() => pageCount(data.value?.total ?? 0, data.value?.pageS
       </div>
       <div class="skeleton" style="height: 420px; border-radius: var(--r-xl)" />
     </div>
+
+    <UiLoadError v-else-if="loadError && !data" title="No hemos podido cargar el banco" :error="loadError" @retry="refresh()" />
 
     <!-- Sin cuentas: cómo empezar -->
     <UiCard v-else-if="!accounts.length" class="rise">

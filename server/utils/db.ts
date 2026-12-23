@@ -145,6 +145,12 @@ export function describeDbError(err: unknown, target?: DbTarget) {
 
 let _ready: Promise<void> | undefined
 
+/** Tras restaurar una copia: las migraciones que le falten se aplican ahora, no al reiniciar */
+export function reopenDb() {
+  _ready = undefined
+  return ensureDbReady()
+}
+
 /** Ejecuta las migraciones una sola vez por proceso. */
 export function ensureDbReady() {
   if (_ready) return _ready

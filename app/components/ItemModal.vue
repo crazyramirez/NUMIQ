@@ -50,7 +50,13 @@ const pending = ref<Blob | null>(null)
 const removeImage = ref(false)
 const picker = ref<{ onPaste: (e: ClipboardEvent) => void }>()
 
+const { mark, beforeClose } = useDiscardGuard(open, () => [form.value, !!pending.value, removeImage.value])
+
+// Cerrada o cambiada de ficha mientras cargaba: lo que llegue tarde se descarta (n ≠ loadSeq)
+let loadSeq = 0
 watch(open, async (v) => {
+  const n = ++loadSeq
+  loading.value = false
   pending.value = null
   removeImage.value = false
   if (!v) return
@@ -61,20 +67,24 @@ watch(open, async (v) => {
     loading.value = true
     try {
       const it = await $fetch<ItemForm & { id: number, imageUrl: string | null }>(`/api/items/${props.itemId}`)
+      if (n !== loadSeq) return
       form.value = { kind: it.kind, name: it.name, description: it.description, sku: it.sku, unit: it.unit, unitPrice: it.unitPrice, vatRate: it.vatRate, categoryId: it.categoryId }
       imageUrl.value = it.imageUrl
     }
     catch (err) {
+      if (n !== loadSeq) return
       toast.error(errorMessage(err))
       open.value = false
+      return
     }
     finally {
-      loading.value = false
+      if (n === loadSeq) loading.value = false
     }
   }
   else {
     form.value = blank()
   }
+  mark()
 }, { immediate: true })
 
 const priceWithVat = computed(() => round2((form.value.unitPrice ?? 0) * (1 + form.value.vatRate / 100)))
@@ -135,15 +145,24 @@ async function save() {
     let id = props.itemId ?? 0
     if (props.itemId) await $fetch(`/api/items/${props.itemId}`, { method: 'PATCH', body })
     else id = (await $fetch<{ id: number }>('/api/items', { method: 'POST', body })).id
-    if (pending.value) {
-      const fd = new FormData()
-      fd.append('file', pending.value, pending.value.type === 'image/png' ? 'imagen.png' : 'imagen.jpg')
-      await $fetch(`/api/items/${id}/image`, { method: 'POST', body: fd })
+    // Ya está guardado: si falla la imagen se dice aparte (reintentar desde aquí lo crearía otra vez)
+    let imageError: string | null = null
+    try {
+      if (pending.value) {
+        const fd = new FormData()
+        fd.append('file', pending.value, pending.value.type === 'image/png' ? 'imagen.png' : 'imagen.jpg')
+        await $fetch(`/api/items/${id}/image`, { method: 'POST', body: fd })
+      }
+      else if (removeImage.value && imageUrl.value) {
+        await $fetch(`/api/items/${id}/image`, { method: 'DELETE' })
+      }
     }
-    else if (removeImage.value && imageUrl.value) {
-      await $fetch(`/api/items/${id}/image`, { method: 'DELETE' })
+    catch (err) {
+      imageError = errorMessage(err)
     }
-    toast.success(isEdit.value ? 'Cambios guardados' : 'Añadido al catálogo', body.name)
+    const done = isEdit.value ? 'Cambios guardados' : 'Añadido al catálogo'
+    if (imageError) toast.error(`${done}, pero no la imagen`, `${imageError} Edita la ficha para volver a intentarlo.`)
+    else toast.success(done, body.name)
     emit('saved', id)
     open.value = false
   }
@@ -176,7 +195,7 @@ async function remove() {
 </script>
 
 <template>
-  <UiModal v-model="open" :title="readOnly ? 'Del catálogo' : isEdit ? 'Editar del catálogo' : 'Nuevo producto o servicio'" :subtitle="readOnly ? undefined : 'Lo tendrás a un clic al hacer facturas y presupuestos.'" size="md">
+  <UiModal v-model="open" :title="readOnly ? 'Del catálogo' : isEdit ? 'Editar del catálogo' : 'Nuevo producto o servicio'" :subtitle="readOnly ? undefined : 'Lo tendrás a un clic al hacer facturas y presupuestos.'" size="md" :before-close="beforeClose">
     <div v-if="loading" class="loading">
       <div v-for="i in 4" :key="i" class="skeleton" style="height: 38px" />
     </div>
@@ -259,7 +278,7 @@ async function remove() {
 }
 
 .del {
-  color: var(--danger-solid);
+  color: var(--danger);
 }
 
 .del:hover {

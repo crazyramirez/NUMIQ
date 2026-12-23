@@ -29,11 +29,11 @@ export async function salesPdf(company: Company, id: number, designOverride?: In
   let skus = new Map<number, string | null>()
   const itemIds = [...new Set(doc.lines.map(l => l.itemId).filter((x): x is number => !!x))]
   if (design.showItemCodes && itemIds.length) {
-    const rows = await db.select({ id: tables.items.id, sku: tables.items.sku }).from(tables.items).where(inArray(tables.items.id, itemIds))
+    const rows = await db.select({ id: tables.items.id, sku: tables.items.sku }).from(tables.items).where(and(eq(tables.items.companyId, company.id), inArray(tables.items.id, itemIds)))
     skus = new Map(rows.map(r => [r.id, r.sku]))
   }
   const rectified = doc.rectifiesId
-    ? (await db.select({ number: tables.salesDocuments.number }).from(tables.salesDocuments).where(eq(tables.salesDocuments.id, doc.rectifiesId)))[0]?.number ?? null
+    ? (await db.select({ number: tables.salesDocuments.number }).from(tables.salesDocuments).where(and(eq(tables.salesDocuments.id, doc.rectifiesId), eq(tables.salesDocuments.companyId, company.id))))[0]?.number ?? null
     : null
 
   const data: PdfDocument = {

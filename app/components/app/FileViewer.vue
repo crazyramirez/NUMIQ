@@ -299,7 +299,7 @@ function handleKey(e: KeyboardEvent) {
     return true
   }
   if (e.key === 'Tab') {
-    trapFocus(e)
+    trapFocus(e, root.value)
     return false
   }
   if (typing(e.target)) return false
@@ -320,21 +320,6 @@ function handleKey(e: KeyboardEvent) {
     return stop(() => pdfRef.value?.goTo(page.value + (e.key === 'PageDown' ? 1 : -1)))
   }
   return false
-}
-
-function trapFocus(e: KeyboardEvent) {
-  const nodes = [...(root.value?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]), select, input') ?? [])].filter(n => n.offsetParent !== null)
-  if (!nodes.length) return
-  const first = nodes[0]!
-  const last = nodes.at(-1)!
-  if (e.shiftKey && (document.activeElement === first || !root.value?.contains(document.activeElement))) {
-    e.preventDefault()
-    last.focus()
-  }
-  else if (!e.shiftKey && (document.activeElement === last || !root.value?.contains(document.activeElement))) {
-    e.preventDefault()
-    first.focus()
-  }
 }
 
 // ─── Deslizar entre documentos (táctil, sin zoom) ───

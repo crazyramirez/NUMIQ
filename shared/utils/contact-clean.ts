@@ -4,6 +4,7 @@
  * anota qué se ha cambiado y qué hay que revisar. Ningún dato inválido llega a guardarse: lo que no
  * se puede arreglar con seguridad se marca como error para que lo decida el usuario.
  */
+import { validIban } from './duplicate-matching.ts'
 
 export interface ContactDraft {
   kind: 'company' | 'person' | null
@@ -248,9 +249,9 @@ function kindOfNif(nif: string) {
 function cleanTaxId(raw: string, country: string | null): TaxIdClean {
   let v = normalizeNif(raw).replace(/^(NIF|CIF|DNI|NIE|VAT|NIFIVA)[:#]?/, '').replace(/[^A-Z0-9]/g, '')
   const spanish = (value: string, reason: string | null = null): TaxIdClean => ({ value, type: 'nif', kind: kindOfNif(value), country: null, reason })
-  if (validateNif(v).valid) return spanish(v)
-  // NIF-IVA español (ES + NIF): se guarda el NIF
-  if (v.startsWith('ES') && validateNif(v.slice(2)).valid) return spanish(v.slice(2))
+  // `value` y no `v`: del NIF-IVA español (ES + NIF) se guarda el NIF
+  const own = validateNif(v)
+  if (own.valid) return spanish(own.value)
   // DNI al que Excel quitó el 0 inicial
   if (/^\d{7}[A-Z]$/.test(v) && validateNif(`0${v}`).valid) return spanish(`0${v}`, 'Añadido el 0 inicial que quita Excel')
   // Una O o una I donde va una cifra (errata típica al teclear o del OCR)
@@ -289,6 +290,11 @@ export function nifSuggestion(raw: string): string | null {
   m = v.match(/^([XYZ])(\d{7})[A-Z]?$/)
   if (m) {
     const fix = m[1]! + m[2]! + letter(Number('XYZ'.indexOf(m[1]!) + m[2]!))
+    return fix !== v ? fix : null
+  }
+  m = v.match(/^([KLM])(\d{7})[A-Z]?$/)
+  if (m) {
+    const fix = m[1]! + m[2]! + letter(Number(m[2]!))
     return fix !== v ? fix : null
   }
   m = v.match(/^([ABCDEFGHJNPQRSUVW])(\d{7})[0-9A-J]?$/)
@@ -360,15 +366,6 @@ function mod97(s: string) {
     for (const d of v) rem = (rem * 10 + Number(d)) % 97
   }
   return rem
-}
-
-/** IBAN con su longitud por país y sus dígitos de control */
-export function validIban(raw: string) {
-  const v = raw.toUpperCase().replace(/\s/g, '')
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(v)) return false
-  const len = IBAN_LENGTHS[v.slice(0, 2)]
-  if (len && v.length !== len) return false
-  return mod97(v.slice(4) + v.slice(0, 4)) === 1
 }
 
 /** Cuenta española de 20 dígitos (CCC) con sus dos dígitos de control correctos */
@@ -520,11 +517,6 @@ const EMAIL_DOMAIN_FIXES: Readonly<Record<string, string>> = Object.freeze({
   'yahooo.com': 'yahoo.com', 'yaho.com': 'yahoo.com', 'yahooo.es': 'yahoo.es', 'yaho.es': 'yahoo.es',
   'outlok.com': 'outlook.com', 'outllok.com': 'outlook.com', 'otlook.com': 'outlook.com', 'outlook.co': 'outlook.com', 'outlok.es': 'outlook.es',
   'iclud.com': 'icloud.com', 'icoud.com': 'icloud.com', 'telefonica.ne': 'telefonica.net',
-})
-
-const IBAN_LENGTHS: Readonly<Record<string, number>> = Object.freeze({
-  ES: 24, PT: 25, FR: 27, DE: 22, IT: 27, GB: 22, IE: 22, NL: 18, BE: 16, LU: 20, AT: 20, CH: 21, AD: 24, PL: 28, SE: 24, DK: 18,
-  FI: 18, NO: 15, GR: 27, CZ: 24, SK: 24, HU: 28, RO: 24, BG: 22, HR: 21, SI: 19, EE: 20, LV: 21, LT: 20, MT: 31, CY: 28, MC: 27, GI: 23,
 })
 
 const PARTICLES = new Set(Object.freeze(['de', 'del', 'la', 'las', 'el', 'los', 'y', 'e', 'i', 'en', 'a', 'al', 'con', 'por', 'para', 'o', 'u', 'dels', 'les', 'sobre']))

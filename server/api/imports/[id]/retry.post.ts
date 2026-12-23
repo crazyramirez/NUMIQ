@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm'
 /** Vuelve a leer los archivos que fallaron (saturación de la IA, foto borrosa…) */
 export default defineEventHandler(async (event) => {
   const { company } = await requireCompany(event)
+  limitAi()
   const id = idParam(event)
   await getBatch(company.id, id)
   const db = useDb()

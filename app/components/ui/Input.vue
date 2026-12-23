@@ -44,9 +44,8 @@ function onInput(e: Event) {
     model.value = raw as T
     return
   }
-  const s = raw.replace(/\s/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.')
-  if (s === '' || s === '-') model.value = null as T
-  else if (!Number.isNaN(Number(s))) model.value = Number(s) as T
+  const n = parseDecimal(raw)
+  if (n !== undefined) model.value = n as T
 }
 
 function onBlur() {

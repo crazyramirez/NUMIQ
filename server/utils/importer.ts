@@ -51,7 +51,7 @@ export interface AddedFiles {
 }
 
 /** Guarda un archivo del lote; los ZIP se abren y cada archivo conserva su carpeta */
-export async function addBatchFile(companyId: number, userId: number, batchId: number, file: { filename: string, data: Buffer, sourcePath?: string | null, lastModified?: unknown, sourceDate?: SourceFileDate }): Promise<AddedFiles> {
+export async function addBatchFile(companyId: number, userId: number, batchId: number, file: { filename: string, data: Buffer, sourcePath?: string | null, lastModified?: unknown, sourceDate?: SourceFileDate, fromZip?: boolean }): Promise<AddedFiles> {
   const name = safeFilename(file.filename.split(/[\\/]/).pop() || 'archivo')
   const sourcePath = (file.sourcePath || file.filename).replace(/\\/g, '/').replace(/^\/+/, '').slice(0, 500)
   const kind = importKind(file.data, name)
@@ -61,10 +61,15 @@ export async function addBatchFile(companyId: number, userId: number, batchId: n
     return result
   }
   if (kind.family === 'zip') {
+    // expandZip ya ha abierto los de dentro con un tope común: volver a empezar aquí se lo saltaría
+    if (file.fromZip) {
+      result.skipped.push({ name: sourcePath, reason: 'ZIP dentro de otros ZIP: ábrelo y sube lo que lleva' })
+      return result
+    }
     if (file.data.length > MAX_IMPORT_ZIP_BYTES) throw createError({ statusCode: 413, statusMessage: `${name} supera 300 MB` })
     const base = sourcePath.replace(/\.zip$/i, '')
     for (const entry of expandZip(file.data)) {
-      const r = await addBatchFile(companyId, userId, batchId, { filename: entry.path.split('/').pop()!, data: entry.data, sourcePath: `${base}/${entry.path}`, sourceDate: entry.sourceDate })
+      const r = await addBatchFile(companyId, userId, batchId, { filename: entry.path.split('/').pop()!, data: entry.data, sourcePath: `${base}/${entry.path}`, sourceDate: entry.sourceDate, fromZip: true })
       result.added += r.added
       result.skipped.push(...r.skipped)
     }
@@ -668,6 +673,8 @@ export interface CommitResult {
 interface CommitState {
   company: Company
   userId: number
+  /** Quien importa es un miembro y sus gastos esperan aprobación */
+  waits: boolean
   options: ImportOptions
   today: string
   contacts: Array<DuplicateParty & { id: number, name: string }>
@@ -684,7 +691,9 @@ const IMPORTED_CONTACT_NOTE = 'Creado al importar documentos'
 
 async function ensureContact(st: CommitState, party: ImportParty, role: { client: boolean, supplier: boolean }, existingId: number | null) {
   const db = useDb()
-  const id = existingId ?? findSimilarContact(st.contacts, party)?.id
+  // El elegido en la revisión solo vale si es de la empresa
+  const chosen = existingId && st.contacts.some(c => c.id === existingId) ? existingId : null
+  const id = chosen ?? findSimilarContact(st.contacts, party)?.id
   if (id) {
     // Si ya existe, se marca también como cliente o proveedor según el caso
     const patch = { ...(role.client ? { isClient: true } : {}), ...(role.supplier ? { isSupplier: true } : {}) }
@@ -692,7 +701,7 @@ async function ensureContact(st: CommitState, party: ImportParty, role: { client
     // Y se completa con lo que faltaba en su ficha (NIF, email, dirección…), sin crear otro contacto.
     // Elegido a mano para datos de otra empresa: no se le copia nada.
     const known = st.contacts.find(c => c.id === id)
-    if (known && (!existingId || findSimilarContact([known], party))) Object.assign(known, await fillContactGaps(st.company.id, id, party))
+    if (known && (!chosen || findSimilarContact([known], party))) Object.assign(known, await fillContactGaps(st.company.id, id, party))
     return id
   }
   const nif = party.nif
@@ -824,6 +833,7 @@ async function commitSales(st: CommitState, item: ItemRow, file: FileRow | null)
       irpfApplies: true,
       base: lineAmounts(l).base,
     })))
+    await advanceSeries(tx, st.company.id, quote ? (d.docType as 'quote' | 'proforma') : rectifying ? 'rectifying' : 'invoice', Number(d.issueDate!.slice(0, 4)), d.number)
     if (paid && d.total) {
       await tx.insert(tables.payments).values({ companyId: st.company.id, direction: 'in', salesDocumentId: id, amount: d.total, date: payDate, method: d.paymentMethod ?? 'transfer', notes: 'Importada como cobrada' })
     }
@@ -867,8 +877,8 @@ async function commitExpense(st: CommitState, item: ItemRow, file: FileRow | nul
   const db = useDb()
   // Sin proveedor en el documento: el de las facturas con la misma numeración (9BF0758D-…)
   const supplierId = d.party ? await ensureContact(st, d.party, { client: false, supplier: true }, item.contactId) : await supplierByNumber(st.company.id, d.number)
-  const [supplier] = supplierId ? await db.select().from(tables.contacts).where(eq(tables.contacts.id, supplierId)) : []
-  const categoryId = d.categoryId ?? supplier?.defaultCategoryId ?? null
+  const [supplier] = supplierId ? await db.select().from(tables.contacts).where(and(eq(tables.contacts.id, supplierId), eq(tables.contacts.companyId, st.company.id))) : []
+  const categoryId = [d.categoryId, supplier?.defaultCategoryId].find((c): c is number => !!c && st.categories.has(c)) ?? null
   const category = categoryId ? st.categories.get(categoryId) : undefined
   const deductible = st.guessDeductible({ supplierId, supplierName: d.party?.name, categoryId })
   const paid = isPaid(st, d)
@@ -923,6 +933,7 @@ async function commitExpense(st: CommitState, item: ItemRow, file: FileRow | nul
       notes: [converted, d.bodyText].filter(Boolean).join('\n\n').slice(0, 5000) || null,
       paidAt: paid ? new Date() : null,
       createdBy: st.userId,
+      approval: st.waits ? 'pending' : 'approved',
     }).$returningId()
     const id = res!.id
     await tx.insert(tables.expenseTaxLines).values(d.taxLines.map(t => ({ expenseId: id, base: t.base, vatRate: t.vatRate, vatAmount: t.vatAmount, surchargeRate: t.surchargeRate, surchargeAmount: t.surchargeAmount })))
@@ -982,15 +993,17 @@ async function commitItem(st: CommitState, item: ItemRow, file: FileRow | null):
 /** Contactos, catálogo y categorías de la empresa para crear sin duplicar */
 async function commitState(company: Company, userId: number, options: ImportOptions, summary: CommitResult['summary']): Promise<CommitState> {
   const db = useDb()
-  const [contacts, catalog, categories, guessDeductible] = await Promise.all([
+  const [contacts, catalog, categories, guessDeductible, waits] = await Promise.all([
     db.select().from(tables.contacts).where(eq(tables.contacts.companyId, company.id)),
     db.select({ id: tables.items.id, name: tables.items.name, sku: tables.items.sku }).from(tables.items).where(eq(tables.items.companyId, company.id)),
     db.select({ id: tables.categories.id, deductiblePct: tables.categories.deductiblePct, accountCode: tables.categories.accountCode }).from(tables.categories).where(eq(tables.categories.companyId, company.id)),
     deductibleGuesser(company.id),
+    needsApproval(company.id, userId),
   ])
   const st: CommitState = {
     company,
     userId,
+    waits,
     options,
     today: toISODate(new Date()),
     contacts,

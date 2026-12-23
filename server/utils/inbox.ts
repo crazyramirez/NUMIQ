@@ -5,19 +5,47 @@ import type { MailAttachment } from '../db/schema'
 
 /**
  * Facturas que llegan por correo (IMAP). Cada empresa tiene su dirección de recepción con alias de
- * Gmail (cuenta+lumbre1@gmail.com): ve solo lo que se envía ahí. El dueño del buzón puede además
+ * Gmail (cuenta+lumbre.1@gmail.com): ve solo lo que se envía ahí. El dueño del buzón puede además
  * buscar facturas en todo su correo.
  */
 
 type Company = typeof tables.companies.$inferSelect
 
-/** Alias de recepción de la empresa: misma cuenta, con +etiqueta */
-export function companyAlias(company: Pick<Company, 'id' | 'tradeName' | 'legalName'>) {
+type AliasCompany = Pick<Company, 'id' | 'tradeName' | 'legalName'>
+
+const aliasSlug = (company: AliasCompany) =>
+  (company.tradeName || company.legalName).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '').slice(0, 14) || 'empresa'
+
+/**
+ * Alias de recepción de la empresa: misma cuenta, con +etiqueta. El punto separa el nombre del id y no
+ * puede estar en el nombre, así que dos empresas nunca comparten dirección aunque se llamen casi igual.
+ */
+export function companyAlias(company: AliasCompany) {
   const user = mailConfig().user
   if (!user.includes('@')) return null
   const [local, domain] = user.split('@')
-  const slug = (company.tradeName || company.legalName).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '').slice(0, 14)
-  return `${local}+${slug || 'empresa'}${company.id}@${domain}`
+  return `${local}+${aliasSlug(company)}.${company.id}@${domain}`
+}
+
+/** Ids de empresa que podrían tener una etiqueta de las de antes, sin separador («acme17»: la 7 «Acme 1» y la 17 «Acme») */
+export function legacyTagIds(tag: string) {
+  const digits = /\d+$/.exec(tag)?.[0] ?? ''
+  return [...new Set(Array.from(digits, (_, i) => Number(digits.slice(i))))].filter(n => n > 0 && n <= 2_147_483_647)
+}
+
+/**
+ * Direcciones en las que la empresa recibe: la suya y, si se dio antes la antigua sin separador, también
+ * esa, pero solo cuando ninguna otra empresa podría reclamarla cambiándose el nombre.
+ */
+async function receivingAliases(company: AliasCompany) {
+  const alias = companyAlias(company)
+  if (!alias) return []
+  const tag = `${aliasSlug(company)}${company.id}`
+  const others = legacyTagIds(tag).filter(id => id !== company.id)
+  const [rival] = others.length
+    ? await useDb().select({ id: tables.companies.id }).from(tables.companies).where(inArray(tables.companies.id, others)).limit(1)
+    : []
+  return rival ? [alias] : [alias, alias.replace(`.${company.id}@`, `${company.id}@`)]
 }
 
 /**
@@ -85,15 +113,15 @@ export interface SyncResult {
 
 /** Busca correos con adjuntos de los últimos días y los guarda en la bandeja de la empresa */
 export async function syncInbox(company: Company, wholeInbox: boolean, days = 120): Promise<SyncResult> {
-  const alias = companyAlias(company)
-  if (!alias) throw createError({ statusCode: 503, statusMessage: 'El correo no está configurado' })
+  const aliases = await receivingAliases(company)
+  if (!aliases.length) throw createError({ statusCode: 503, statusMessage: 'El correo no está configurado' })
   const db = useDb()
   const result = await withInbox(async (client) => {
     const gmail = client.capabilities.has('X-GM-EXT-1')
     const since = new Date(Date.now() - days * 86_400_000)
     const query = gmail
-      ? { gmraw: wholeInbox ? `has:attachment newer_than:${days}d` : `(to:${alias} OR deliveredto:${alias}) newer_than:${days}d` }
-      : { since, ...(wholeInbox ? {} : { to: alias }) }
+      ? { gmraw: wholeInbox ? `has:attachment newer_than:${days}d` : `(${aliases.flatMap(a => [`to:${a}`, `deliveredto:${a}`]).join(' OR ')}) newer_than:${days}d` }
+      : { since, ...(wholeInbox ? {} : aliases.length > 1 ? { or: aliases.map(to => ({ to })) } : { to: aliases[0] }) }
     const found = await client.search(query, { uid: true })
     const uids = (Array.isArray(found) ? found : []).slice(-300)
     if (!uids.length) return { scanned: 0, rows: [] as Array<typeof tables.mailMessages.$inferInsert> }
@@ -117,7 +145,7 @@ export async function syncInbox(company: Company, wholeInbox: boolean, days = 12
         subject: env?.subject?.slice(0, 255) || null,
         date: date && !Number.isNaN(date.getTime()) ? date : null,
         attachments,
-        addressed: recipients.includes(alias.toLowerCase()),
+        addressed: aliases.some(a => recipients.includes(a.toLowerCase())),
       })
     }
     return { scanned: uids.length, rows }
@@ -129,8 +157,8 @@ export async function syncInbox(company: Company, wholeInbox: boolean, days = 12
     // affectedRows: 1 = nuevo, 2 = actualizado
     if (r[0].affectedRows === 1) added++
   }
-  const settings = { ...(company.settings ?? {}), mailSyncAt: new Date().toISOString() }
-  await db.update(tables.companies).set({ settings }).where(eq(tables.companies.id, company.id))
+  // La lectura del buzón puede tardar minutos: solo se toca esta clave
+  await updateCompanySettings(company.id, () => ({ mailSyncAt: new Date().toISOString() }))
   return { scanned: result.scanned, added }
 }
 

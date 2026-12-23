@@ -22,6 +22,8 @@ export const corporateSettingsSchema = z.object({
   method: z.enum(['cuota', 'base']).default('cuota'),
   /** Art. 40.2: cuota íntegra del último IS presentado menos deducciones, bonificaciones, retenciones e ingresos a cuenta */
   lastQuota: z.number().finite().min(0).nullable().default(null),
+  /** La misma cuota por ejercicio («2025»): el pago de abril usa una y los de octubre y diciembre, otra */
+  quotas: z.record(z.string().regex(/^\d{4}$/), z.number().finite().min(0)).default({}),
   /** Bases imponibles negativas de ejercicios anteriores pendientes de compensar */
   pendingLosses: z.number().finite().min(0).default(0),
 })
@@ -104,6 +106,13 @@ async function context(company: Company, year: number): Promise<Context & { prev
   }
 }
 
+/**
+ * Ejercicio cuya cuota sirve de base en la modalidad del art. 40.2: el último con el plazo de declaración
+ * vencido el primer día del pago. El Impuesto sobre Sociedades se presenta en julio, así que en abril aún
+ * cuenta el de hace dos años; en octubre y diciembre, el del año anterior.
+ */
+export const paymentQuotaYear = (year: number, n: 1 | 2 | 3) => (n === 1 ? year - 2 : year - 1)
+
 /** Pago fraccionado n.º `n` (1P abril, 2P octubre, 3P diciembre) */
 async function payment202(ctx: Context, n: 1 | 2 | 3, previousPaid: number) {
   const { year } = ctx
@@ -111,17 +120,20 @@ async function payment202(ctx: Context, n: 1 | 2 | 3, previousPaid: number) {
   const deadline = deadlinesForYear(year, 'sociedad').find(d => d.models.includes('202') && d.period === `${n}P ${year}`)
   const common = { n, period: `${n}P`, from: `${year}-01-01`, to, months: PAYMENT_MONTHS[n], dueDate: deadline?.end ?? null, method: ctx.method }
   if (ctx.method === 'cuota') {
-    const quota = ctx.settings.lastQuota
-    return { ...common, lastQuota: quota, needsQuota: quota == null, amount: quota && quota > 0 ? round2(quota * 0.18) : 0, result: null, compensation: 0, base: null, lines: [], withheld: 0, previousPaid: 0 }
+    const quotaYear = paymentQuotaYear(year, n)
+    const own = ctx.settings.quotas[String(quotaYear)]
+    // Sin la de ese ejercicio se estima con la última conocida, y se avisa
+    const quota = own ?? ctx.settings.lastQuota
+    return { ...common, quotaYear, lastQuota: quota, needsQuota: quota == null, assumedQuota: own == null && quota != null, amount: quota && quota > 0 ? round2(quota * 0.18) : 0, result: null, compensation: 0, base: null, lines: [], withheld: 0, previousPaid: 0 }
   }
   const p = await periodSummary(ctx.companyId, `${year}-01-01`, to)
-  const result = round2(p.income - p.deductibleExpenses)
+  const result = round2(p.fiscalIncome - p.fiscalExpenses)
   const compensation = compensate(result, ctx.settings.pendingLosses)
   const base = Math.max(0, round2(result - compensation))
   const lines = applyBrackets(base, corporateBrackets(year, ctx.size, ctx.settings).map(b => ({ ...b, rate: paymentRate(b.rate, ctx.big) })))
   const gross = round2(lines.reduce((s, l) => s + l.amount, 0))
   const amount = Math.max(0, round2(gross - p.irpfWithheld - previousPaid))
-  return { ...common, lastQuota: null, needsQuota: false, amount, result, compensation, base, lines, withheld: p.irpfWithheld, previousPaid }
+  return { ...common, quotaYear: null, lastQuota: null, needsQuota: false, assumedQuota: false, amount, result, compensation, base, lines, withheld: p.irpfWithheld, previousPaid }
 }
 
 /** Estimación del Impuesto sobre Sociedades del año y sus tres pagos fraccionados */
@@ -152,7 +164,7 @@ export async function corporateEstimate(company: Company, year: number) {
   }
 
   const brackets = corporateBrackets(year, ctx.size, ctx.settings)
-  const result = round2(p.income - p.deductibleExpenses)
+  const result = round2(p.fiscalIncome - p.fiscalExpenses)
   const compensation = compensate(result, ctx.settings.pendingLosses)
   const base = Math.max(0, round2(result - compensation))
   const lines = applyBrackets(base, brackets)
@@ -169,8 +181,9 @@ export async function corporateEstimate(company: Company, year: number) {
     method: ctx.method,
     methodForced: ctx.method !== ctx.settings.method,
     brackets,
-    income: p.income,
-    expenses: p.deductibleExpenses,
+    // Con el IVA que no se puede deducir, que también es gasto
+    income: p.fiscalIncome,
+    expenses: p.fiscalExpenses,
     result,
     compensation,
     base,
@@ -203,7 +216,7 @@ export async function corporateDraft(company: Company, model: '200' | '202', yea
     const boxes: ModelBox[] = pay.method === 'cuota'
       ? [
           { box: '', label: 'Modalidad', value: 'Art. 40.2 LIS · sobre la cuota del último IS' },
-          { box: '', label: 'Base: cuota del último IS presentado, minorada', value: pay.lastQuota ?? 0 },
+          { box: '', label: `Base: cuota del IS de ${pay.quotaYear}, minorada`, value: pay.lastQuota ?? 0 },
           { box: '', label: 'Porcentaje %', value: 18 },
           { box: '', label: 'Resultado a ingresar', value: pay.estimated, strong: true },
         ]
@@ -235,9 +248,10 @@ export async function corporateDraft(company: Company, model: '200' | '202', yea
       presentUrl: 'https://sede.agenciatributaria.gob.es/Sede/procedimientoini/GE00.shtml',
       infoUrl: 'https://sede.agenciatributaria.gob.es/Sede/procedimientos/GE00.shtml',
       notes: [
-        ...(pay.needsQuota ? ['Indica en «Ajustes de Sociedades» la cuota de tu último Impuesto sobre Sociedades presentado: sin ella no se puede calcular esta modalidad.'] : []),
+        ...(pay.needsQuota ? [`Indica en «Ajustes de Sociedades» la cuota de tu Impuesto sobre Sociedades de ${pay.quotaYear}: sin ella no se puede calcular esta modalidad.`] : []),
+        ...(pay.assumedQuota ? [`Estimado con la última cuota que indicaste: confirma la de ${pay.quotaYear} en «Ajustes de Sociedades».`] : []),
         ...(pay.method === 'cuota'
-          ? ['Es el 18 % de la cuota íntegra de tu último IS presentado, menos sus deducciones, bonificaciones, retenciones e ingresos a cuenta. Los tres pagos del año salen iguales.']
+          ? [`Es el 18 % de la cuota íntegra de tu IS de ${pay.quotaYear}, menos sus deducciones, bonificaciones, retenciones e ingresos a cuenta. En abril cuenta el de hace dos años (el del año anterior aún no se ha presentado); en octubre y diciembre, el del año anterior.`]
           : [`Se calcula con lo facturado y los gastos deducibles de enero a ${['marzo', 'septiembre', 'noviembre'][(n ?? 1) - 1]}.`, ...(pay.lines.length > 1 ? ['El tramo de 50.000 € se aplica entero, sin prorratear por meses. Algunos asesores lo prorratean: consúltalo con tu gestor si dudas.'] : [])]),
         ...(est.methodForced ? ['Tu cifra de negocios del año anterior supera 6 M €: la modalidad sobre la base es obligatoria.'] : []),
         ...(pay.estimated > 0.005 ? [] : ['Si sale cero no tienes que presentarlo, salvo que tu cifra de negocios supere 6 M €.']),

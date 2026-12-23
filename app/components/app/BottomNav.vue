@@ -16,7 +16,19 @@ const hrefOf = (key: string) => {
 }
 
 const sheet = ref(false)
+const sheetEl = ref<HTMLElement>()
 watch(() => route.fullPath, () => (sheet.value = false))
+
+// Al abrir, el foco entra en la hoja; al cerrarla sin elegir vuelve al «+»
+let lastFocus: HTMLElement | null = null
+watch(sheet, async (v) => {
+  if (v) {
+    lastFocus = document.activeElement as HTMLElement
+    await nextTick()
+    sheetEl.value?.focus()
+  }
+  else if (sheetEl.value?.contains(document.activeElement)) lastFocus?.focus?.()
+})
 
 const actions = [
   { label: 'Nueva factura', icon: 'ph:receipt', to: '/facturas/nueva' },
@@ -33,7 +45,12 @@ function scan() {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape' && sheet.value) sheet.value = false
+  if (!sheet.value || e.defaultPrevented) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    sheet.value = false
+  }
+  else if (e.key === 'Tab') trapFocus(e, sheetEl.value)
 }
 onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
@@ -67,7 +84,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   <Teleport to="body">
     <Transition name="bs">
       <div v-if="sheet" class="bs-overlay" @click.self="sheet = false">
-        <div class="bs" role="dialog" aria-modal="true" aria-label="Crear">
+        <div ref="sheetEl" class="bs" role="dialog" aria-modal="true" aria-label="Crear" tabindex="-1">
           <span class="bs-grab" aria-hidden="true" />
           <!-- Lo más frecuente primero: foto del ticket o la factura y la IA lo rellena -->
           <button type="button" class="bs-scan" @click="scan">
@@ -186,6 +203,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   background: var(--surface);
   border-radius: var(--r-2xl) var(--r-2xl) 0 0;
   box-shadow: var(--shadow-xl);
+  outline: none;
 }
 
 .bs-grab {

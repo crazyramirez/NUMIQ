@@ -48,6 +48,12 @@ export default defineEventHandler(async (event) => {
   }
 
   await db.transaction(async (tx) => {
+    // Solo si cambia el formato: las series repetidas de antes se pueden seguir editando
+    const prefix = input.prefix ?? existing.prefix
+    if (prefix !== existing.prefix || targetYearlyReset !== existing.yearlyReset) {
+      await assertPrefixFree(tx, company.id, { kind: existing.kind, prefix, yearlyReset: targetYearlyReset }, id)
+    }
+
     // Si se marca como predeterminada, desmarcar otras series del mismo tipo
     if (input.isDefault) {
       await tx.update(tables.series)

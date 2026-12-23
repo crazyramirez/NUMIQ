@@ -49,6 +49,8 @@ export async function salesToDraft(companyId: number, id: number) {
   if (doc.paidTotal !== 0 || ['paid', 'partial'].includes(doc.status)) await changeSalesPayments(companyId, id, { action: 'clear' })
   await db.update(s).set({ status: 'draft', number: null, sequence: null, sentAt: null, paidAt: null, publicToken: null })
     .where(and(eq(s.id, id), eq(s.companyId, companyId)))
+  // Su presupuesto deja de estar facturado si no le queda otra factura emitida
+  if (doc.sourceId) await refreshQuoteInvoiced(companyId, doc.sourceId)
   return true
 }
 
@@ -71,7 +73,7 @@ export async function bulkSalesStatus(companyId: number, ids: number[], change: 
     .from(s).where(and(eq(s.companyId, companyId), inArray(s.id, ids)))
   const done: number[] = []
   const skipped: Array<{ id: number, number: string | null, reason: string }> = []
-  const today = toISODate(new Date())
+  const today = madridToday()
 
   for (const doc of docs) {
     const skip = (reason: string) => skipped.push({ id: doc.id, number: doc.number, reason })

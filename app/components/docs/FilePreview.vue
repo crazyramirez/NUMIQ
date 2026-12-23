@@ -106,7 +106,7 @@ onBeforeUnmount(() => { request++; release() })
   <div class="preview" :class="kind">
     <div v-if="loading" class="skeleton fill" />
     <img v-else-if="kind === 'image' && url && !failed" :src="url" :alt="label" class="img" @error="failed = true">
-    <DocsPdfPreview
+    <LazyDocsPdfPreview
       v-else-if="kind === 'pdf' && (pdfBytes || url) && !failed"
       :data="pdfBytes"
       :url="url"

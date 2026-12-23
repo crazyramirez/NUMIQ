@@ -39,6 +39,8 @@ const signedIn = async () => {
   await navigateTo(target())
 }
 const { isSupported, signIn } = usePasskeyLogin(signedIn, (err) => {
+  // Sugerencia automática en una dirección sin dominio (http://192.168…): ahí no hay llaves, y nadie las ha pedido
+  if ((err as Error)?.name === 'SecurityError') return
   error.value = errorMessage(err, 'No se pudo entrar con la llave de acceso. Prueba con tu contraseña.')
 })
 const passkeyBusy = ref(false)

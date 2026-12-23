@@ -8,11 +8,23 @@ const emit = defineEmits<{ saved: [accent: string] }>()
 const toast = useToast()
 const { confirm } = useConfirm()
 
-const { data, refresh } = await useFetch<{ design: InvoiceDesign, logoUrl: string | null, signatureImageUrl: string | null, signatureTokens: Record<string, string> }>('/api/invoice-design')
+const { data, error, status, refresh } = await useFetch<{ design: InvoiceDesign, logoUrl: string | null, signatureImageUrl: string | null, signatureTokens: Record<string, string> }>('/api/invoice-design')
 const saved = ref<InvoiceDesign>(normalizeDesign(data.value?.design))
 const d = reactive<InvoiceDesign>({ ...saved.value })
 const logoUrl = ref(data.value?.logoUrl ?? null)
 const dirty = computed(() => JSON.stringify(d) !== JSON.stringify(saved.value))
+
+// Sin el diseño leído, lo que hay en pantalla son los valores por defecto: ni se enseñan ni se guardan
+const loaded = ref(!!data.value)
+watch(data, (v) => {
+  if (loaded.value || !v) return
+  saved.value = normalizeDesign(v.design)
+  Object.assign(d, saved.value)
+  logoUrl.value = v.logoUrl
+  sigImageUrl.value = v.signatureImageUrl ?? null
+  loaded.value = true
+  renderPreview()
+})
 
 const LAYOUTS: Array<{ value: DesignLayout, label: string, hint: string }> = [
   { value: 'modern', label: 'Moderna', hint: 'Limpia, con franja de color' },
@@ -86,13 +98,16 @@ async function renderPreview() {
 
 const schedulePreview = useDebounceFn(renderPreview, 450)
 watch(d, () => {
+  if (!loaded.value) return
   schedulePreview()
   if (props.canEdit && dirty.value) {
     debouncedAutoSave()
   }
 }, { deep: true })
 watch(previewKind, renderPreview)
-onMounted(renderPreview)
+onMounted(() => {
+  if (loaded.value) renderPreview()
+})
 onBeforeUnmount(() => {
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
   previewBytes.value = null
@@ -150,16 +165,31 @@ const saving = ref(false)
 const autoSaving = ref(false)
 const lastSaved = ref<Date | null>(null)
 
+/** Los guardados van de uno en uno: así una respuesta lenta no pisa a otra más nueva */
+let running: Promise<void> | null = null
+
 async function save(silent: boolean | Event = false) {
-  const isSilent = typeof silent === 'boolean' ? silent : false
-  if (!props.canEdit) return
+  while (running) await running
+  running = send(silent === true)
+  try {
+    await running
+  }
+  finally {
+    running = null
+  }
+}
+
+async function send(isSilent: boolean) {
+  if (!props.canEdit || !loaded.value || !dirty.value) return
   saving.value = true
   if (isSilent) autoSaving.value = true
+  // Lo que se envía ahora: si se sigue escribiendo mientras tanto, eso queda pendiente para el siguiente guardado
+  const sent = JSON.parse(JSON.stringify(d)) as InvoiceDesign
   try {
-    await $fetch('/api/invoice-design', { method: 'PUT', body: { ...d } })
-    saved.value = { ...d }
+    await $fetch('/api/invoice-design', { method: 'PUT', body: sent })
+    saved.value = sent
     lastSaved.value = new Date()
-    emit('saved', d.accentColor)
+    emit('saved', sent.accentColor)
     if (!isSilent) toast.success('Diseño guardado', 'Se aplica a todos tus PDF y correos desde ahora.')
     refresh()
   }
@@ -319,7 +349,8 @@ async function removeSignatureImage() {
 </script>
 
 <template>
-  <div class="designer">
+  <UiLoadError v-if="!loaded" title="No hemos podido cargar el diseño" :error="error" :loading="status === 'pending'" @retry="refresh()" />
+  <div v-else class="designer">
     <div class="controls">
       <UiCard title="Estructura" subtitle="La base de tus facturas y presupuestos" icon="ph:layout">
         <div class="layouts" role="radiogroup" aria-label="Estructura">

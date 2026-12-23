@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { and, desc, eq, inArray, isNotNull, max, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, max, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { PartySnapshot } from '../db/schema'
 import type { SalesInvoiceLink, SalesSourceLink } from '../../shared/types/sales-links'
@@ -61,24 +61,47 @@ export function contactSnapshot(c: Pick<typeof tables.contacts.$inferSelect, 'na
 
 async function defaultSeriesId(companyId: number, kind: SalesInput['kind']) {
   const [s] = await useDb().select({ id: tables.series.id }).from(tables.series)
-    .where(and(eq(tables.series.companyId, companyId), eq(tables.series.kind, kind)))
+    .where(and(eq(tables.series.companyId, companyId), eq(tables.series.kind, kind), isNull(tables.series.archivedAt)))
     .orderBy(desc(tables.series.isDefault))
     .limit(1)
   return s?.id ?? null
 }
 
-const NUMBER_FAMILY: Record<string, Array<'invoice' | 'rectifying' | 'quote' | 'proforma'>> = {
-  invoice: ['invoice', 'rectifying'],
-  rectifying: ['invoice', 'rectifying'],
-  quote: ['quote'],
-  proforma: ['proforma'],
+/**
+ * La serie y la factura rectificada que llegan de fuera han de ser de la empresa (y del tipo que toca).
+ * `current`: el documento que se edita; la serie que ya tenía vale aunque hoy no se pudiera elegir.
+ */
+async function assertDocumentRefs(companyId: number, input: Pick<SalesInput, 'kind' | 'seriesId' | 'rectifiesId'>, current?: { seriesId: number | null }) {
+  const db = useDb()
+  if (input.seriesId) {
+    const [s] = await db.select({ kind: tables.series.kind, archivedAt: tables.series.archivedAt }).from(tables.series)
+      .where(and(eq(tables.series.id, input.seriesId), eq(tables.series.companyId, companyId)))
+    if (!s || (current?.seriesId !== input.seriesId && (s.kind !== input.kind || s.archivedAt))) {
+      throw createError({ statusCode: 400, statusMessage: 'Elige una serie de numeración de este tipo de documento', data: { field: 'seriesId' } })
+    }
+  }
+  if (input.rectifiesId) {
+    const s = tables.salesDocuments
+    const [original] = await db.select({ id: s.id }).from(s)
+      .where(and(eq(s.id, input.rectifiesId), eq(s.companyId, companyId), inArray(s.kind, ['invoice', 'rectifying'])))
+    if (!original) throw createError({ statusCode: 400, statusMessage: 'No se encuentra la factura que rectifica', data: { field: 'rectifiesId' } })
+  }
+}
+
+/** Artículos de las líneas que son de la empresa: el resto (borrados o ajenos) se guardan como línea suelta */
+export async function ownItemIds(companyId: number, lines: Array<{ itemId?: number | null }>) {
+  const ids = [...new Set(lines.map(l => l.itemId).filter((x): x is number => !!x))]
+  if (!ids.length) return new Set<number>()
+  const rows = await useDb().select({ id: tables.items.id }).from(tables.items)
+    .where(and(eq(tables.items.companyId, companyId), inArray(tables.items.id, ids)))
+  return new Set(rows.map(r => r.id))
 }
 
 /** Ningún otro documento del mismo tipo (facturas con rectificativas, presupuestos, proformas) lleva ese número */
 async function assertNumberFree(tx: Pick<ReturnType<typeof useDb>, 'select'>, companyId: number, kind: string, number: string, exceptId?: number) {
   const s = tables.salesDocuments
   const [dup] = await tx.select({ id: s.id }).from(s)
-    .where(and(eq(s.companyId, companyId), inArray(s.kind, NUMBER_FAMILY[kind] ?? [kind as 'invoice']), eq(s.number, number), exceptId ? ne(s.id, exceptId) : undefined))
+    .where(and(eq(s.companyId, companyId), inArray(s.kind, numberFamily(kind)), eq(s.number, number), exceptId ? ne(s.id, exceptId) : undefined))
     .limit(1)
   if (dup) {
     const what = kind === 'quote' ? 'un presupuesto' : kind === 'proforma' ? 'una proforma' : 'una factura'
@@ -101,6 +124,13 @@ export async function saveSalesDraft(companyId: number, userId: number, input: S
       .where(and(eq(tables.contacts.id, input.contactId), eq(tables.contacts.companyId, companyId)))
     if (!c) throw createError({ statusCode: 400, statusMessage: 'Cliente no encontrado' })
   }
+  const [current] = id
+    ? await db.select({ seriesId: tables.salesDocuments.seriesId }).from(tables.salesDocuments)
+        .where(and(eq(tables.salesDocuments.id, id), eq(tables.salesDocuments.companyId, companyId)))
+    : []
+  await assertDocumentRefs(companyId, input, current)
+  const ownItems = await ownItemIds(companyId, [...input.lines, ...(input.keptLines ?? [])])
+  const ownItem = (itemId?: number | null) => (itemId && ownItems.has(itemId) ? itemId : null)
   const totals = computeTotals(input.lines, input.irpfRate)
   const values: Record<string, unknown> = {
     kind: input.kind,
@@ -130,7 +160,7 @@ export async function saveSalesDraft(companyId: number, userId: number, input: S
   if (!isConceptless(input.lines)) values.keptLines = null
   else if (input.keptLines !== undefined) {
     values.keptLines = input.keptLines?.length
-      ? input.keptLines.map(l => ({ ...l, itemId: l.itemId ?? null, discountPct: l.discountPct ?? 0, surchargeRate: l.surchargeRate ?? 0, irpfApplies: l.irpfApplies ?? true }))
+      ? input.keptLines.map(l => ({ ...l, itemId: ownItem(l.itemId), discountPct: l.discountPct ?? 0, surchargeRate: l.surchargeRate ?? 0, irpfApplies: l.irpfApplies ?? true }))
       : null
   }
   if (input.extraPages !== undefined) values.extraPages = input.extraPages ?? null
@@ -150,6 +180,8 @@ export async function saveSalesDraft(companyId: number, userId: number, input: S
         imported: tables.salesDocuments.imported,
         number: tables.salesDocuments.number,
         contactId: tables.salesDocuments.contactId,
+        seriesId: tables.salesDocuments.seriesId,
+        year: tables.salesDocuments.year,
       }).from(tables.salesDocuments)
         .where(and(eq(tables.salesDocuments.id, docId), eq(tables.salesDocuments.companyId, companyId)))
       if (!doc) throw createError({ statusCode: 404, statusMessage: 'Documento no encontrado' })
@@ -173,6 +205,14 @@ export async function saveSalesDraft(companyId: number, userId: number, input: S
         if (doc.status !== 'draft') {
           const seriesId = (values.seriesId as number | null) ?? null
           updateValues.sequence = seriesId ? await claimManualNumber(tx, companyId, seriesId, Number(input.issueDate.slice(0, 4)), manual!, docId) : null
+        }
+      }
+      else if (doc.status !== 'draft' && doc.number) {
+        // Mismo número en otro año u otra serie: la secuencia que tenía ya no le corresponde y chocaría allí
+        const year = Number(input.issueDate.slice(0, 4))
+        const seriesId = (values.seriesId as number | null) ?? null
+        if (year !== doc.year || seriesId !== doc.seriesId) {
+          updateValues.sequence = seriesId ? await claimManualNumber(tx, companyId, seriesId, year, doc.number, docId, { keepNumber: true }) : null
         }
       }
       if (doc.status !== 'draft') {
@@ -203,7 +243,7 @@ export async function saveSalesDraft(companyId: number, userId: number, input: S
     }
     await tx.insert(tables.salesDocumentLines).values(input.lines.map((l, position) => ({
       ...l,
-      itemId: l.itemId ?? null,
+      itemId: ownItem(l.itemId),
       documentId: docId!,
       position,
       base: lineAmounts(l).base,
@@ -230,6 +270,7 @@ export async function issueSalesDocument(companyId: number, id: number) {
     if (!doc.seriesId) throw createError({ statusCode: 400, statusMessage: 'Elige una serie de numeración' })
     const isInvoice = doc.kind === 'invoice' || doc.kind === 'rectifying'
     if (isInvoice && !doc.contactId) throw createError({ statusCode: 400, statusMessage: 'La factura necesita un cliente' })
+    const series = await lockSeries(tx, companyId, doc.seriesId)
 
     const [company] = await tx.select().from(tables.companies).where(eq(tables.companies.id, companyId))
     const contact = doc.contactId
@@ -241,7 +282,7 @@ export async function issueSalesDocument(companyId: number, id: number) {
     if (isInvoice) {
       // Correlatividad: no se puede emitir con fecha anterior a la última factura de la serie
       const [last] = await tx.select({ d: max(tables.salesDocuments.issueDate) }).from(tables.salesDocuments)
-        .where(and(eq(tables.salesDocuments.seriesId, doc.seriesId), eq(tables.salesDocuments.year, year), isNotNull(tables.salesDocuments.number), ne(tables.salesDocuments.status, 'draft'), ne(tables.salesDocuments.id, id)))
+        .where(and(eq(tables.salesDocuments.companyId, companyId), eq(tables.salesDocuments.seriesId, doc.seriesId), series.yearlyReset ? eq(tables.salesDocuments.year, year) : undefined, isNotNull(tables.salesDocuments.number), ne(tables.salesDocuments.status, 'draft'), ne(tables.salesDocuments.id, id)))
       if (last?.d && last.d > doc.issueDate) {
         throw createError({ statusCode: 409, statusMessage: `La fecha no puede ser anterior a la última factura de la serie (${last.d})` })
       }
@@ -256,7 +297,7 @@ export async function issueSalesDocument(companyId: number, id: number) {
       sequence = await claimManualNumber(tx, companyId, doc.seriesId, year, doc.number, id)
     }
     else {
-      ({ sequence, number } = await takeNextNumber(tx, doc.seriesId, year))
+      ({ sequence, number } = await takeNextNumber(tx, companyId, doc.seriesId, year))
     }
     await tx.update(tables.salesDocuments).set({
       number,
@@ -347,9 +388,7 @@ export async function loadQuoteInvoices(companyId: number, quoteIds: number[]) {
 export async function quoteToInvoice(company: typeof tables.companies.$inferSelect, userId: number, id: number) {
   const src = await loadSalesDocument(company.id, id)
   if (src.kind !== 'quote' && src.kind !== 'proforma') throw createError({ statusCode: 400, statusMessage: 'Solo se convierten presupuestos y proformas' })
-  const today = toISODate(new Date())
-  const due = new Date()
-  due.setDate(due.getDate() + (src.contact?.paymentTermsDays ?? company.paymentTermsDays))
+  const today = madridToday()
   const design = await getCompanyDesign(company)
   const newId = await saveSalesDraft(company.id, userId, {
     kind: 'invoice',
@@ -357,7 +396,7 @@ export async function quoteToInvoice(company: typeof tables.companies.$inferSele
     customerReference: src.customerReference,
     issueDate: today,
     // Como empiezan las facturas nuevas: con vencimiento o sin él
-    dueDate: design.showDueDate ? toISODate(due) : null,
+    dueDate: design.showDueDate ? shiftDays(today, src.contact?.paymentTermsDays ?? company.paymentTermsDays) : null,
     irpfRate: src.irpfRate,
     // Un presupuesto sin forma de pago: la de las facturas nuevas
     paymentMethod: src.paymentMethod ?? design.paymentMethod,
@@ -410,7 +449,19 @@ export async function loadSalesDocument(companyId: number, id: number) {
   const isQuoteFamily = doc.kind === 'quote' || doc.kind === 'proforma'
   const familyKinds = isQuoteFamily ? (['quote', 'proforma'] as const) : (['invoice', 'rectifying'] as const)
 
-  const [lines, payments, contact, verifactu, emails, attachments, owner, invoiceLinks, siblings, source, original] = await Promise.all([
+  // Anterior y siguiente en el orden de la lista: por fecha y número, con los borradores al final
+  const d = tables.salesDocuments
+  const position = sql`(${d.status} = 'draft', ${d.issueDate}, COALESCE(${d.sequence}, 0), ${d.id})`
+  const here = sql`(${doc.status === 'draft' ? 1 : 0}, ${doc.issueDate}, ${doc.sequence ?? 0}, ${doc.id})`
+  const neighbour = (side: 'prev' | 'next') => {
+    const order = side === 'prev' ? desc : asc
+    return db.select({ id: d.id, number: d.number }).from(d)
+      .where(and(eq(d.companyId, companyId), inArray(d.kind, [...familyKinds]), side === 'prev' ? sql`${position} < ${here}` : sql`${position} > ${here}`))
+      .orderBy(order(sql`${d.status} = 'draft'`), order(d.issueDate), order(sql`COALESCE(${d.sequence}, 0)`), order(d.id))
+      .limit(1).then(r => r[0] ?? null)
+  }
+
+  const [lines, payments, contact, verifactu, emails, attachments, owner, invoiceLinks, prev, next, source, original] = await Promise.all([
     db.select().from(tables.salesDocumentLines).where(eq(tables.salesDocumentLines.documentId, id)).orderBy(tables.salesDocumentLines.position),
     db.select().from(tables.payments).where(eq(tables.payments.salesDocumentId, id)).orderBy(tables.payments.date),
     doc.contactId ? db.select().from(tables.contacts).where(eq(tables.contacts.id, doc.contactId)).then(r => r[0] ?? null) : null,
@@ -422,22 +473,8 @@ export async function loadSalesDocument(companyId: number, id: number) {
     listAttachments(companyId, 'sales_document', id),
     db.select({ settings: tables.companies.settings, verifactuEnabled: tables.companies.verifactuEnabled }).from(tables.companies).where(eq(tables.companies.id, companyId)).then(r => r[0] ?? null),
     loadQuoteInvoices(companyId, isQuoteFamily ? [id] : []),
-    db.select({
-      id: tables.salesDocuments.id,
-      number: tables.salesDocuments.number,
-      status: tables.salesDocuments.status,
-    })
-      .from(tables.salesDocuments)
-      .where(and(
-        eq(tables.salesDocuments.companyId, companyId),
-        inArray(tables.salesDocuments.kind, [...familyKinds]),
-      ))
-      .orderBy(
-        sql`${tables.salesDocuments.status} = 'draft' ASC`,
-        tables.salesDocuments.issueDate,
-        sql`COALESCE(${tables.salesDocuments.sequence}, 0) ASC`,
-        tables.salesDocuments.id,
-      ),
+    neighbour('prev'),
+    neighbour('next'),
     doc.sourceId
       ? db.select({ id: tables.salesDocuments.id, number: tables.salesDocuments.number, kind: tables.salesDocuments.kind, status: tables.salesDocuments.status })
         .from(tables.salesDocuments)
@@ -448,9 +485,6 @@ export async function loadSalesDocument(companyId: number, id: number) {
   ])
   const signing = await documentSignature(companyId, signingSettings({ settings: owner?.settings ?? null }), doc)
   const production = owner ? verifactuSettings(owner).environment === 'production' : false
-  const idx = siblings.findIndex(s => s.id === id)
-  const prev = idx > 0 ? { id: siblings[idx - 1]!.id, number: siblings[idx - 1]!.number } : null
-  const next = idx >= 0 && idx < siblings.length - 1 ? { id: siblings[idx + 1]!.id, number: siblings[idx + 1]!.number } : null
 
   return {
     ...doc,

@@ -71,6 +71,15 @@ function snapshot() {
   return JSON.stringify([invoice.value, contactData.value, catalog.value, vault.value, direction.value, contactId.value, linkId.value])
 }
 const dirty = computed(() => !!item.value && snapshot() !== original.value)
+const { confirm } = useConfirm()
+const beforeClose = async () => !dirty.value || await confirm({
+  title: '¿Descartar los cambios?',
+  body: 'Lo que has corregido en este documento no se ha guardado y se perderá.',
+  confirmLabel: 'Descartar',
+  cancelLabel: 'Seguir editando',
+  danger: true,
+})
+useUnsavedGuard(() => open.value && dirty.value)
 const isInvoice = computed(() => item.value?.type === 'sales' || item.value?.type === 'expense')
 const locked = computed(() => item.value?.status === 'imported' || !item.value?.data)
 
@@ -194,7 +203,7 @@ const duplicateLink = computed(() => {
 </script>
 
 <template>
-  <UiModal v-model="open" side size="xl" :persistent="dirty">
+  <UiModal v-model="open" side size="xl" :label="title" :before-close="beforeClose">
     <template #head>
       <div class="head">
         <h2 class="title">{{ title }}</h2>

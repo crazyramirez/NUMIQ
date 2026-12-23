@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 
 type Company = typeof tables.companies.$inferSelect
@@ -16,8 +15,8 @@ export const pageTemplateInput = z.object({
   page: docPageSchema,
 })
 
-export async function savePageTemplates(company: Company, list: PageTemplate[]) {
-  const settings = { ...(company.settings ?? {}), pageTemplates: list }
-  await useDb().update(tables.companies).set({ settings }).where(eq(tables.companies.id, company.id))
-  return list
+/** Cambia la lista partiendo de la que hay guardada en ese momento, no de la que se leyó al empezar */
+export async function changePageTemplates(companyId: number, change: (list: PageTemplate[]) => PageTemplate[]) {
+  const settings = await updateCompanySettings(companyId, current => ({ pageTemplates: change(pageTemplatesOf({ settings: current })) }))
+  return pageTemplatesOf({ settings })
 }

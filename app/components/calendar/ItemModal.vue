@@ -3,7 +3,7 @@ import type { CalendarItem, EventRepeat } from '#shared/utils/calendar'
 
 /** Detalle de un elemento del calendario: qué es, cuándo, cuánto y a dónde llevarlo */
 const props = defineProps<{ item: CalendarItem | null, canEdit: boolean }>()
-const emit = defineEmits<{ edit: [id: number], toggle: [item: CalendarItem] }>()
+const emit = defineEmits<{ edit: [id: number], toggle: [item: CalendarItem], filed: [] }>()
 const open = defineModel<boolean>({ default: false })
 
 const it = computed(() => props.item)
@@ -27,7 +27,7 @@ const when = computed(() => {
 
 const countdown = computed(() => {
   const i = it.value
-  if (!i?.status || i.status === 'done') return null
+  if (!i?.status || settled(i)) return null
   const target = i.type === 'window' ? i.endDate! : i.date
   const n = daysUntil(target)
   if (i.layer !== 'tax' && i.type !== 'due') return null
@@ -42,7 +42,7 @@ const openLabel = computed(() => {
   if (i.layer === 'income') return 'Ver factura'
   if (i.layer === 'expense') return 'Ver gasto'
   if (i.layer === 'quote') return 'Ver presupuesto'
-  if (i.layer === 'tax') return 'Preparar los modelos'
+  if (i.layer === 'tax') return settled(i) || !i.status ? 'Ver en Impuestos' : 'Preparar los modelos'
   if (i.layer === 'recurring') return 'Ver programación'
   if (i.layer === 'event') return 'Ver contacto'
   return 'Abrir'
@@ -65,6 +65,42 @@ function downloadIcs() {
   a.download = `${it.value.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'evento'}.ics`
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
+// ─── «Ya lo presenté»: el plazo deja de avisar sin pasar por la presentación guiada ───
+const toast = useToast()
+const { canUpload } = useMe()
+const marking = ref(false)
+// Antes de que se abra el plazo no se puede haber presentado
+const canMark = computed(() => !!it.value?.filing && canUpload('taxes') && (it.value.type === 'window' ? it.value.date : it.value.windowStart ?? it.value.date) <= todayISO())
+
+async function markFiled() {
+  const i = it.value
+  if (!i?.filing) return
+  marking.value = true
+  try {
+    const { ids } = await $fetch<{ ids: number[] }>('/api/taxes/filings/mark', { method: 'POST', body: i.filing })
+    open.value = false
+    emit('filed')
+    toast.push({
+      tone: 'success',
+      title: i.filing.models.length === 1 ? `Modelo ${i.filing.models[0]} marcado como presentado` : `Modelos ${i.filing.models.join(', ')} marcados como presentados`,
+      body: 'Con el importe que calcula NUMIQ. En Impuestos puedes añadir el justificante o corregirlo.',
+      action: {
+        label: 'Deshacer',
+        run: async () => {
+          await Promise.all(ids.map(id => $fetch(`/api/taxes/filings/${id}` as string, { method: 'DELETE' }))).catch(err => toast.error('No se pudo deshacer', errorMessage(err)))
+          emit('filed')
+        },
+      },
+    }, 9000)
+  }
+  catch (err) {
+    toast.error('No se pudo marcar', errorMessage(err))
+  }
+  finally {
+    marking.value = false
+  }
 }
 
 const canShare = computed(() => !!it.value && it.value.layer !== 'feed' && it.value.layer !== 'holiday')
@@ -134,7 +170,8 @@ const canShare = computed(() => !!it.value && it.value.layer !== 'feed' && it.va
         {{ it.done ? 'Pendiente' : 'Hecha' }}
       </UiButton>
       <UiButton v-if="it.eventId && canEdit" icon="ph:pencil-simple" :variant="openLabel ? 'secondary' : 'primary'" @click="emit('edit', it.eventId)">Editar</UiButton>
-      <UiButton v-if="openLabel" variant="primary" icon-right="ph:arrow-right" @click="go">{{ openLabel }}</UiButton>
+      <UiButton v-if="canMark" icon="ph:seal-check" :variant="it.status === 'overdue' ? 'primary' : 'secondary'" :loading="marking" @click="markFiled">Ya lo presenté</UiButton>
+      <UiButton v-if="openLabel" :variant="canMark && it.status === 'overdue' ? 'secondary' : 'primary'" icon-right="ph:arrow-right" @click="go">{{ openLabel }}</UiButton>
       <UiButton v-if="!openLabel && !(it.eventId && canEdit)" @click="open = false">Cerrar</UiButton>
     </template>
   </UiModal>

@@ -213,7 +213,7 @@ function partyFrom(get: (k: ColumnKey) => SheetCell | null): ExtractedParty | nu
     country: textOf(get('partyCountry')),
     email: textOf(get('partyEmail')),
     phone: textOf(get('partyPhone')),
-    isPerson: !!nif && /^(\d{8}|[XYZ]\d{7})[A-Z]$/i.test(normalizeNif(nif)),
+    isPerson: !!nif && /^(\d{8}|[XYZKLM]\d{7})[A-Z]$/i.test(normalizeNif(nif)),
   }
 }
 

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lte, notInArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 
 /**
  * Cifras de negocio y estimaciones fiscales. Criterio de devengo: cuentan las facturas por su
@@ -37,10 +37,43 @@ export interface PeriodSummary {
   deductibleExpenses: number
   vatDeductible: number
   profit: number
+  /**
+   * Ingresos y gastos para el IRPF. No son los del beneficio de los informes: el IVA que no se puede
+   * deducir y el recargo de equivalencia pagado también son gasto.
+   */
+  fiscalIncome: number
+  fiscalExpenses: number
+}
+
+/** IVA de una compra con inversión del sujeto pasivo: el anotado o, si vino sin IVA, el tipo general */
+const selfVat = () => sql`(CASE WHEN ${e().vatTotal} = 0 THEN ${e().taxBase} * ${sql.raw(String(SELF_VAT_RATE))} / 100 ELSE ${e().vatTotal} END)`
+
+/**
+ * Gasto fiscal de cada apunte (expresión SQL): la base, el recargo de equivalencia y el IVA que no se
+ * recupera, en la proporción en que el gasto es deducible. Un vehículo al 0 % en IRPF sigue en 0 aunque
+ * la mitad de su IVA no se deduzca. Los bienes de inversión no cuentan: se amortizan.
+ */
+export function fiscalExpenseSql(deductsVat: boolean) {
+  const vat = sql`(CASE WHEN ${e().reverseCharge} THEN ${selfVat()} ELSE ${e().vatTotal} END)`
+  const lost = deductsVat ? sql`${vat} * (100 - ${e().vatDeductiblePct}) / 100` : vat
+  return sql`(CASE WHEN ${e().isInvestment} THEN 0 ELSE (${e().taxBase} + ${e().surchargeTotal} + ${lost}) * ${e().deductiblePct} / 100 END)`
+}
+
+/** Lo que la inversión del sujeto pasivo cambia en el resultado del IVA: solo la parte que no se puede deducir */
+export function reverseChargeVatSql() {
+  return sql`(CASE WHEN NOT ${e().reverseCharge} THEN 0 WHEN ${e().vatTotal} = 0 THEN ${selfVat()} * (100 - ${e().vatDeductiblePct}) / 100 ELSE ${e().vatTotal} END)`
+}
+
+/** Régimen de IRPF e IVA de la empresa: de él dependen el 303 y los gastos del 130 */
+async function taxProfile(companyId: number) {
+  const c = tables.companies
+  const [row] = await useDb().select({ taxRegime: c.taxRegime, vatRegime: c.vatRegime }).from(c).where(eq(c.id, companyId))
+  return { taxRegime: row?.taxRegime ?? null, vatRegime: row?.vatRegime ?? null }
 }
 
 export async function periodSummary(companyId: number, from: string, to: string): Promise<PeriodSummary> {
   const db = useDb()
+  const profile = await taxProfile(companyId)
   const [[inc], [exp]] = await Promise.all([
     db.select({
       income: sql<number>`COALESCE(SUM(${s().taxBase}), 0)`.mapWith(Number),
@@ -54,11 +87,15 @@ export async function periodSummary(companyId: number, from: string, to: string)
       expensesTotal: sql<number>`COALESCE(SUM(${e().total}), 0)`.mapWith(Number),
       deductibleExpenses: sql<number>`COALESCE(SUM(CASE WHEN ${e().isInvestment} THEN 0 ELSE ${e().taxBase} * ${e().deductiblePct} / 100 END), 0)`.mapWith(Number),
       vatDeductible: sql<number>`COALESCE(SUM(${e().vatTotal} * ${e().vatDeductiblePct} / 100), 0)`.mapWith(Number),
+      fiscalExpenses: sql<number>`COALESCE(SUM(${fiscalExpenseSql(filesVat(profile))}), 0)`.mapWith(Number),
     }).from(e()).where(expensesWhere(companyId, from, to)),
   ])
   const income = round2(inc!.income)
   const deductibleExpenses = round2(exp!.deductibleExpenses)
   return {
+    // En recargo de equivalencia el IVA cobrado no se liquida: es un ingreso más
+    fiscalIncome: profile.vatRegime === 'recargo_equivalencia' ? round2(inc!.income + inc!.vatCharged) : income,
+    fiscalExpenses: round2(exp!.fiscalExpenses),
     income,
     incomeTotal: round2(inc!.incomeTotal),
     vatCharged: round2(inc!.vatCharged),
@@ -72,30 +109,89 @@ export async function periodSummary(companyId: number, from: string, to: string)
   }
 }
 
-/** Retenciones practicadas a proveedores: alquileres (cuenta 621) → 115, resto → 111 */
+/**
+ * Retenciones practicadas a proveedores: alquileres (cuenta 621) → 115, resto → 111. El 111 separa las
+ * nóminas (rendimientos del trabajo) de los profesionales. Los abonos con retención restan.
+ */
 export async function withholdings(companyId: number, from: string, to: string) {
   const e = tables.expenses
   const cat = tables.categories
+  const isRent = sql`COALESCE(${cat.accountCode} = '621', 0)`
+  const isPayroll = sql`(${e.kind} = 'payroll')`
   const rows = await useDb().select({
-    rent: sql<boolean>`COALESCE(${cat.accountCode} = '621', 0)`.mapWith(Boolean),
+    rent: sql<boolean>`${isRent}`.mapWith(Boolean),
+    payroll: sql<boolean>`${isPayroll}`.mapWith(Boolean),
     base: sql<number>`SUM(${e.taxBase})`.mapWith(Number),
     amount: sql<number>`SUM(${e.irpfTotal})`.mapWith(Number),
-    recipients: sql<number>`COUNT(DISTINCT ${e.supplierId})`.mapWith(Number),
+    // Los que no tienen ficha de proveedor cuentan, al menos, como un perceptor
+    recipients: sql<number>`COUNT(DISTINCT ${e.supplierId}) + MAX(${e.supplierId} IS NULL)`.mapWith(Number),
   }).from(e).leftJoin(cat, eq(cat.id, e.categoryId))
-    .where(and(eq(e.companyId, companyId), approvedExpense(), gte(e.issueDate, from), lte(e.issueDate, to), sql`${e.irpfTotal} > 0`))
-    .groupBy(sql`COALESCE(${cat.accountCode} = '621', 0)`)
-  const pick = (rent: boolean) => {
-    const r = rows.find(x => x.rent === rent)
-    return { base: round2(r?.base ?? 0), result: round2(r?.amount ?? 0), recipients: r?.recipients ?? 0 }
+    .where(and(eq(e.companyId, companyId), approvedExpense(), gte(e.issueDate, from), lte(e.issueDate, to), sql`${e.irpfTotal} <> 0`))
+    .groupBy(isRent, isPayroll)
+  const pick = (list: typeof rows) => ({
+    base: round2(list.reduce((t, r) => t + r.base, 0)),
+    result: round2(list.reduce((t, r) => t + r.amount, 0)),
+    recipients: list.reduce((t, r) => t + r.recipients, 0),
+  })
+  const others = rows.filter(r => !r.rent)
+  return {
+    m111: { ...pick(others), work: pick(others.filter(r => r.payroll)), professionals: pick(others.filter(r => !r.payroll)) },
+    m115: pick(rows.filter(r => r.rent)),
   }
-  return { m111: pick(false), m115: pick(true) }
+}
+
+/** Gastos con IVA o con inversión del sujeto pasivo de un periodo, repartidos por casillas del 303 */
+export async function inputVatOf(companyId: number, from: string, to: string): Promise<InputVat> {
+  const db = useDb()
+  const c = tables.contacts
+  const l = tables.expenseTaxLines
+  const rows = await db.select({
+    id: e().id, taxBase: e().taxBase, vatTotal: e().vatTotal, vatDeductiblePct: e().vatDeductiblePct,
+    isInvestment: e().isInvestment, reverseCharge: e().reverseCharge,
+    supplier: e().supplier, contactNif: c.nif, contactCountry: c.country,
+  }).from(e()).leftJoin(c, eq(c.id, e().supplierId))
+    .where(and(expensesWhere(companyId, from, to), or(ne(e().vatTotal, 0), eq(e().reverseCharge, true))))
+  const lines = rows.length
+    ? await db.select({ expenseId: l.expenseId, base: l.base, vatRate: l.vatRate, vatAmount: l.vatAmount }).from(l).where(inArray(l.expenseId, rows.map(r => r.id)))
+    : []
+  const byExpense = new Map<number, typeof lines>()
+  for (const x of lines) byExpense.set(x.expenseId, [...(byExpense.get(x.expenseId) ?? []), x])
+  return inputVat(rows.map(r => ({
+    taxBase: r.taxBase, vatTotal: r.vatTotal, vatDeductiblePct: r.vatDeductiblePct, isInvestment: r.isInvestment, reverseCharge: r.reverseCharge,
+    eu: r.reverseCharge && isEuSupplier({ nif: r.contactNif ?? r.supplier?.nif, country: r.contactCountry ?? r.supplier?.country }),
+    lines: byExpense.get(r.id) ?? [],
+  })))
+}
+
+/**
+ * IVA de un periodo: devengado (ventas y el que se autorrepercute en compras con inversión del sujeto
+ * pasivo) menos deducible. Exentos y comercio en recargo de equivalencia no lo liquidan: todo a cero.
+ */
+export async function vatPeriod(companyId: number, from: string, to: string) {
+  const none = inputVat([])
+  if (!filesVat(await taxProfile(companyId))) return { files: false, charged: 0, input: none, accrued: 0, deductible: 0, result: 0 }
+  const [[sales], input] = await Promise.all([
+    useDb().select({ charged: sql<number>`COALESCE(SUM(${s().vatTotal} + ${s().surchargeTotal}), 0)`.mapWith(Number) }).from(s()).where(salesWhere(companyId, from, to)),
+    inputVatOf(companyId, from, to),
+  ])
+  const charged = round2(sales!.charged)
+  const accrued = round2(charged + input.accrued)
+  return { files: true, charged, input, accrued, deductible: input.deductible, result: round2(accrued - input.deductible) }
 }
 
 /** Modelo 303: IVA devengado − IVA deducible del trimestre */
 export async function estimate303(companyId: number, year: number, q: Quarter) {
   const { from, to } = quarterRange(year, q)
-  const p = await periodSummary(companyId, from, to)
-  return { accrued: p.vatCharged, deductible: p.vatDeductible, result: round2(p.vatCharged - p.vatDeductible) }
+  const { accrued, deductible, result } = await vatPeriod(companyId, from, to)
+  return { accrued, deductible, result }
+}
+
+/** Resultado de los 130 ya presentados del año, por trimestre (null: sin presentar) */
+export async function filed130(companyId: number, year: number): Promise<Array<number | null>> {
+  const f = tables.taxFilings
+  const rows = await useDb().select({ period: f.period, result: f.result }).from(f)
+    .where(and(eq(f.companyId, companyId), eq(f.year, year), eq(f.model, '130'), inArray(f.status, ['filed', 'paid'])))
+  return [1, 2, 3, 4].map(q => rows.find(r => r.period === `${q}T`)?.result ?? null)
 }
 
 /**
@@ -103,17 +199,16 @@ export async function estimate303(companyId: number, year: number, q: Quarter) {
  * soportadas y pagos de trimestres anteriores. Nunca sale negativo a ingresar.
  */
 export async function estimate130(companyId: number, year: number, q: Quarter) {
-  let paidBefore = 0
-  let last = { income: 0, expenses: 0, netIncome: 0, withheld: 0, result: 0 }
-  for (let i = 1 as Quarter; i <= q; i = (i + 1) as Quarter) {
-    const p = await periodSummary(companyId, `${year}-01-01`, quarterRange(year, i).to)
-    const netIncome = round2(p.income - p.deductibleExpenses)
-    const gross = round2(Math.max(0, netIncome) * 0.2 - p.irpfWithheld - paidBefore)
-    const result = Math.max(0, gross)
-    last = { income: p.income, expenses: p.deductibleExpenses, netIncome, withheld: p.irpfWithheld, result }
-    paidBefore = round2(paidBefore + result)
-  }
-  return last
+  const [profile, filed, ...periods] = await Promise.all([
+    taxProfile(companyId),
+    filed130(companyId, year),
+    ...([1, 2, 3, 4] as Quarter[]).filter(i => i <= q).map(i => periodSummary(companyId, `${year}-01-01`, quarterRange(year, i).to)),
+  ])
+  const quarters = model130Quarters(
+    periods.map(p => ({ income: p.fiscalIncome, expenses: p.fiscalExpenses, withheld: p.irpfWithheld })),
+    { year, simplified: profile.taxRegime === 'directa_simplificada', filed },
+  )
+  return quarters[q - 1]!
 }
 
 /** Ingresos y gastos por mes, últimos `months` meses incluido el actual: bases (y beneficio) y totales con impuestos */
@@ -175,7 +270,7 @@ export async function expensesByCategory(companyId: number, from: string, to: st
 }
 
 export async function receivables(companyId: number) {
-  const today = toISODate(new Date())
+  const today = madridToday()
   const [r] = await useDb().select({
     amount: sql<number>`COALESCE(SUM(${s().total} - ${s().paidTotal}), 0)`.mapWith(Number),
     count: sql<number>`COUNT(*)`.mapWith(Number),

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, desc, eq, gte, inArray, isNotNull, lte, ne } from 'drizzle-orm'
+import { and, desc, eq, gt, gte, inArray, isNotNull, lt, lte, ne, or } from 'drizzle-orm'
 import type { BankSuggestion } from '../db/schema'
 import { bankContactMatcher, learnContactFromTx, type BankContactHit } from './bank-contacts'
 import { nameInText, significantWords, similarNames } from '../../shared/utils/duplicate-matching'
@@ -723,18 +723,44 @@ export type MatchTarget = { kind: 'invoice' | 'expense' | 'payment', id: number,
 /** La propuesta de un movimiento como destino de la conciliación */
 export const suggestionTarget = (s: BankSuggestion): MatchTarget => ({ kind: s.kind as MatchTarget['kind'], id: s.id!, ...(s.ids?.length ? { ids: s.ids } : {}) })
 
+type DbTx = Parameters<Parameters<ReturnType<typeof useDb>['transaction']>[0]>[0]
+
+/** El movimiento, bloqueado hasta terminar: conciliarlo dos veces a la vez no anota dos cobros */
+async function lockTx(db: DbTx, companyId: number, id: number) {
+  const [tx] = await db.select().from(tables.bankTransactions)
+    .where(and(eq(tables.bankTransactions.id, id), eq(tables.bankTransactions.companyId, companyId))).for('update')
+  if (!tx) throw createError({ statusCode: 404, statusMessage: 'Movimiento no encontrado' })
+  return tx
+}
+
 async function linkTx(company: Company, userId: number, txId: number, target: MatchTarget): Promise<void> {
-  const db = useDb()
-  let tx = await loadTx(company.id, txId)
-  if (tx.status === 'matched') {
-    // Si ya estaba conciliado con otro documento, deshacer la asignación previa para reasignar al nuevo
-    await unmatch(company, txId, { suggest: false })
-    tx = await loadTx(company.id, txId)
-  }
+  // Todo en una transacción: si el destino nuevo no vale, la conciliación que tenía se queda como estaba
+  await useDb().transaction(async (db) => {
+    const tx = await lockTx(db, company.id, txId)
+    if (tx.status === 'matched') {
+      const current = target.kind === 'invoice' ? tx.salesDocumentId : target.kind === 'expense' ? tx.expenseId : tx.paymentId
+      if (current === target.id && !tx.groupPaymentIds?.length && !target.ids?.some(id => id !== target.id)) return
+      await releaseTx(db, company.id, tx)
+    }
+    await linkLocked(db, company, userId, tx, target)
+  })
+}
+
+async function linkLocked(db: DbTx, company: Company, userId: number, tx: BankTx, target: MatchTarget): Promise<void> {
   const group = target.kind === 'invoice' ? [...new Set([target.id, ...(target.ids ?? [])])] : []
-  if (group.length > 1) return linkInvoices(company, userId, tx, group)
+  if (group.length > 1) return linkInvoices(db, company, userId, tx, group)
   const amount = Math.abs(tx.amount)
   const t = tables.bankTransactions
+  // El documento se bloquea antes de mirar si está libre y cuánto le queda
+  const [payment] = target.kind === 'payment'
+    ? await db.select().from(tables.payments).where(and(eq(tables.payments.id, target.id), eq(tables.payments.companyId, company.id))).for('update')
+    : []
+  const [doc] = target.kind === 'invoice'
+    ? await db.select().from(tables.salesDocuments).where(and(eq(tables.salesDocuments.id, target.id), eq(tables.salesDocuments.companyId, company.id))).for('update')
+    : []
+  const [e] = target.kind === 'expense'
+    ? await db.select().from(tables.expenses).where(and(eq(tables.expenses.id, target.id), eq(tables.expenses.companyId, company.id))).for('update')
+    : []
   const [dupe] = await db.select({ id: t.id }).from(t).where(and(
     eq(t.companyId, company.id), eq(t.status, 'matched'), ne(t.id, tx.id),
     target.kind === 'payment' ? eq(t.paymentId, target.id) : target.kind === 'expense' ? eq(t.expenseId, target.id) : eq(t.salesDocumentId, target.id),
@@ -744,11 +770,13 @@ async function linkTx(company: Company, userId: number, txId: number, target: Ma
   const done: { status: 'matched', matchedAt: Date, matchedBy: number, ignoreReason: null } = { status: 'matched', matchedAt: new Date(), matchedBy: userId, ignoreReason: null }
 
   if (target.kind === 'payment') {
-    const [p] = await db.select().from(tables.payments).where(and(eq(tables.payments.id, target.id), eq(tables.payments.companyId, company.id)))
+    const p = payment
     if (!p) throw createError({ statusCode: 404, statusMessage: 'Cobro o pago no encontrado' })
-    const diff = Math.abs(round2(p.amount - amount))
+    // Con signo: lo que entra (cobros y abonos de proveedor) no casa con un cargo, ni al revés
+    const flow = p.direction === 'in' ? p.amount : -p.amount
+    const diff = Math.abs(round2(flow - tx.amount))
     if (diff > MATCH_TOLERANCE) {
-      throw createError({ statusCode: 400, statusMessage: `El importe no coincide con el del movimiento (${eurText(amount)} vs ${eurText(p.amount)}, diferencia de ${eurText(diff)})` })
+      throw createError({ statusCode: 400, statusMessage: `El importe no coincide con el del movimiento (${eurText(tx.amount)} vs ${eurText(flow)}, diferencia de ${eurText(diff)})` })
     }
     const updatePayload: { bankAccountId: number, notes?: string } = { bankAccountId: tx.accountId }
     if (diff > 0.01) {
@@ -761,32 +789,36 @@ async function linkTx(company: Company, userId: number, txId: number, target: Ma
   }
 
   if (target.kind === 'invoice') {
-    if (tx.amount <= 0) throw createError({ statusCode: 400, statusMessage: 'Un cargo no puede cobrar una factura' })
-    const [doc] = await db.select().from(tables.salesDocuments).where(and(eq(tables.salesDocuments.id, target.id), eq(tables.salesDocuments.companyId, company.id)))
     if (!doc) throw createError({ statusCode: 404, statusMessage: 'Factura no encontrada' })
+    // Una rectificativa que resta se salda con un cargo: el dinero que se devuelve al cliente
+    if (doc.total < 0 ? tx.amount >= 0 : tx.amount <= 0) {
+      throw createError({ statusCode: 400, statusMessage: doc.total < 0 ? 'Una rectificativa que resta se concilia con un cargo: es dinero que se devuelve' : 'Un cargo no puede cobrar una factura' })
+    }
     if (!isOpenStatus(doc.status)) {
       // Ya cobrada a mano: se enlaza su cobro con este ingreso en vez de anotar otro
       const used = (await db.select({ id: t.paymentId }).from(t).where(and(eq(t.companyId, company.id), eq(t.status, 'matched'), isNotNull(t.paymentId)))).map(r => r.id)
       const paid = await db.select({ id: tables.payments.id, amount: tables.payments.amount, date: tables.payments.date }).from(tables.payments)
         .where(and(eq(tables.payments.companyId, company.id), eq(tables.payments.salesDocumentId, doc.id), eq(tables.payments.direction, 'in')))
-      const same = paid.filter(p => !used.includes(p.id) && Math.abs(p.amount - amount) <= MATCH_TOLERANCE)
+      const same = paid.filter(p => !used.includes(p.id) && Math.abs(p.amount - tx.amount) <= MATCH_TOLERANCE)
         .sort((a, b) => Math.abs(daysBetween(a.date, tx.date)) - Math.abs(daysBetween(b.date, tx.date)))[0]
-      if (same) return linkTx(company, userId, tx.id, { kind: 'payment', id: same.id })
+      if (same) return linkLocked(db, company, userId, tx, { kind: 'payment', id: same.id })
       throw createError({ statusCode: 409, statusMessage: 'Esta factura no tiene cobros pendientes' })
     }
     const pending = round2(doc.total - doc.paidTotal)
-    if (amount > pending + MATCH_TOLERANCE) throw createError({ statusCode: 400, statusMessage: `El movimiento supera lo pendiente de la factura (${eurText(pending)})` })
+    if (amount > Math.abs(pending) + MATCH_TOLERANCE) throw createError({ statusCode: 400, statusMessage: `El movimiento supera lo pendiente de la factura (${eurText(pending)})` })
     const [res] = await db.insert(tables.payments).values({
-      companyId: company.id, direction: 'in', salesDocumentId: doc.id, amount, date: tx.date, method: methodFor(tx), bankAccountId: tx.accountId, notes: 'Conciliado con el banco',
+      companyId: company.id, direction: 'in', salesDocumentId: doc.id, amount: round2(tx.amount), date: tx.date, method: methodFor(tx), bankAccountId: tx.accountId, notes: 'Conciliado con el banco',
     }).$returningId()
-    await refreshPaidStatus(doc.id)
+    await refreshPaidStatus(doc.id, db)
     await db.update(t).set({ ...done, paymentId: res!.id, salesDocumentId: doc.id, expenseId: null, ownsPayment: true }).where(eq(t.id, tx.id))
     return
   }
 
-  if (tx.amount >= 0) throw createError({ statusCode: 400, statusMessage: 'Un abono no puede pagar un gasto' })
-  const [e] = await db.select().from(tables.expenses).where(and(eq(tables.expenses.id, target.id), eq(tables.expenses.companyId, company.id)))
   if (!e) throw createError({ statusCode: 404, statusMessage: 'Gasto no encontrado' })
+  // El abono de un proveedor (gasto en negativo) llega como un ingreso
+  if (e.total < 0 ? tx.amount <= 0 : tx.amount >= 0) {
+    throw createError({ statusCode: 400, statusMessage: e.total < 0 ? 'El abono de un proveedor se concilia con un ingreso' : 'Un abono no puede pagar un gasto' })
+  }
   if (e.status === 'paid') {
     // Ya marcado como pagado a mano: solo se enlaza y vincula cuenta bancaria si tenía cobro/pago
     const [prevP] = await db.select({ id: tables.payments.id }).from(tables.payments)
@@ -798,14 +830,13 @@ async function linkTx(company: Company, userId: number, txId: number, target: Ma
     return
   }
   const pendingExpense = round2(e.total - e.paidTotal)
-  const paidTotal = round2(e.paidTotal + amount)
-  if (paidTotal > e.total + MATCH_TOLERANCE) throw createError({ statusCode: 400, statusMessage: `El movimiento supera lo pendiente del gasto (${eurText(pendingExpense)})` })
+  const paidTotal = round2(e.paidTotal - tx.amount)
+  if (Math.abs(paidTotal) > Math.abs(e.total) + MATCH_TOLERANCE) throw createError({ statusCode: 400, statusMessage: `El movimiento supera lo pendiente del gasto (${eurText(pendingExpense)})` })
   const method = methodFor(tx)
   const [res] = await db.insert(tables.payments).values({
-    companyId: company.id, direction: 'out', expenseId: e.id, amount, date: tx.date, method, bankAccountId: tx.accountId, notes: 'Conciliado con el banco',
+    companyId: company.id, direction: 'out', expenseId: e.id, amount: round2(-tx.amount), date: tx.date, method, bankAccountId: tx.accountId, notes: 'Conciliado con el banco',
   }).$returningId()
-  const expDiff = round2(e.total - paidTotal)
-  const full = expDiff <= 0.005 || (expDiff <= MATCH_TOLERANCE && paidTotal >= e.total * 0.95)
+  const full = expensePayState(e.total, paidTotal, MATCH_TOLERANCE) === 'paid'
   await db.update(tables.expenses).set({ paidTotal, status: full ? 'paid' : 'partial', paidAt: full ? new Date(`${tx.date}T12:00:00`) : null, paymentMethod: e.paymentMethod ?? method })
     .where(eq(tables.expenses.id, e.id))
   await db.update(t).set({ ...done, paymentId: res!.id, expenseId: e.id, salesDocumentId: null, ownsPayment: true }).where(eq(t.id, tx.id))
@@ -815,11 +846,10 @@ async function linkTx(company: Company, userId: number, txId: number, target: Ma
  * Un abono que paga varias facturas del mismo cliente: cada una recibe su cobro por lo que tenía pendiente
  * (la última, lo que quede, para que la suma sea el importe del banco) y todas pasan a cobradas.
  */
-async function linkInvoices(company: Company, userId: number, tx: BankTx, ids: number[]) {
-  const db = useDb()
+async function linkInvoices(db: DbTx, company: Company, userId: number, tx: BankTx, ids: number[]) {
   const s = tables.salesDocuments
   if (tx.amount <= 0) throw createError({ statusCode: 400, statusMessage: 'Un cargo no puede cobrar facturas' })
-  const rows = await db.select().from(s).where(and(eq(s.companyId, company.id), inArray(s.id, ids)))
+  const rows = await db.select().from(s).where(and(eq(s.companyId, company.id), inArray(s.id, ids))).for('update')
   const docs = ids.map(id => rows.find(r => r.id === id)).filter((d): d is NonNullable<typeof d> => !!d)
   if (docs.length !== ids.length) throw createError({ statusCode: 404, statusMessage: 'Alguna de las facturas ya no existe' })
   const closed = docs.find(d => !isOpenStatus(d.status) || round2(d.total - d.paidTotal) <= 0)
@@ -843,7 +873,7 @@ async function linkInvoices(company: Company, userId: number, tx: BankTx, ids: n
       notes: `Conciliado con el banco (un pago de ${docs.length} facturas)`,
     }).$returningId()
     paymentIds.push(res!.id)
-    await refreshPaidStatus(d.id)
+    await refreshPaidStatus(d.id, db)
   }
   await db.update(tables.bankTransactions).set({
     status: 'matched', matchedAt: new Date(), matchedBy: userId, ignoreReason: null,
@@ -954,17 +984,24 @@ export async function expenseFromTx(company: Company, userId: number, txId: numb
     reverseCharge: false,
     isInvestment: false,
     paymentMethod: method,
-    paid: true,
+    // El pago lo anota la conciliación, con la fecha y la cuenta del cargo
+    paid: false,
     notes: `Creado desde el banco: ${tx.description}`.slice(0, 5000),
     supplierId: known?.id ?? null,
     newSupplier: !known && input.supplier ? { name: input.supplier.slice(0, 200), nif: null, address: null, postalCode: null, city: null, province: null, country: 'ES', email: null, phone: null, isPerson: false } : null,
   }, undefined, { checkDuplicates: false })
-  const [res] = await db.insert(tables.payments).values({
-    companyId: company.id, direction: 'out', expenseId, amount: total, date: tx.date, method, bankAccountId: tx.accountId, notes: 'Conciliado con el banco',
-  }).$returningId()
-  await db.update(tables.bankTransactions).set({
-    status: 'matched', matchedAt: new Date(), matchedBy: userId, expenseId, paymentId: res!.id, salesDocumentId: null, ownsPayment: true, ignoreReason: null,
-  }).where(eq(tables.bankTransactions.id, tx.id))
+  try {
+    await db.transaction(async (dbTx) => {
+      const locked = await lockTx(dbTx, company.id, tx.id)
+      if (locked.status === 'matched') throw createError({ statusCode: 409, statusMessage: 'Este movimiento ya está conciliado' })
+      await linkLocked(dbTx, company, userId, locked, { kind: 'expense', id: expenseId })
+    })
+  }
+  catch (err) {
+    // Lo concilió otro mientras se creaba: el gasto recién hecho sobra
+    await deleteExpenses(company.id, [expenseId])
+    throw err
+  }
   return { expenseId, linked: false }
 }
 
@@ -973,32 +1010,37 @@ export async function expenseFromTx(company: Company, userId: number, txId: numb
  * En lote se pasa `suggest: false` y las propuestas se recalculan una vez para todos.
  */
 export async function unmatch(company: Company, txId: number, opts: { suggest?: boolean } = {}) {
-  const db = useDb()
-  const tx = await loadTx(company.id, txId)
+  await useDb().transaction(async db => releaseTx(db, company.id, await lockTx(db, company.id, txId)))
+  if (opts.suggest !== false) await suggestMatches(company, [txId])
+}
+
+/** Quita del movimiento lo conciliado y el cobro o pago que creó, dentro de una transacción */
+async function releaseTx(db: DbTx, companyId: number, tx: BankTx) {
   // Un pago de varias facturas: los cobros de las demás
   if (tx.status === 'matched' && tx.ownsPayment && tx.groupPaymentIds?.length) {
     const rows = await db.select({ id: tables.payments.id, doc: tables.payments.salesDocumentId }).from(tables.payments)
-      .where(and(eq(tables.payments.companyId, company.id), inArray(tables.payments.id, tx.groupPaymentIds)))
+      .where(and(eq(tables.payments.companyId, companyId), inArray(tables.payments.id, tx.groupPaymentIds)))
     if (rows.length) await db.delete(tables.payments).where(inArray(tables.payments.id, rows.map(r => r.id)))
-    for (const doc of new Set(rows.map(r => r.doc))) if (doc) await refreshPaidStatus(doc)
+    for (const doc of new Set(rows.map(r => r.doc))) if (doc) await refreshPaidStatus(doc, db)
   }
   if (tx.status === 'matched' && tx.ownsPayment && tx.paymentId) {
     const [p] = await db.select().from(tables.payments).where(eq(tables.payments.id, tx.paymentId))
     if (p) {
       await db.delete(tables.payments).where(eq(tables.payments.id, p.id))
-      if (p.salesDocumentId) await refreshPaidStatus(p.salesDocumentId)
+      if (p.salesDocumentId) await refreshPaidStatus(p.salesDocumentId, db)
       if (p.expenseId) {
-        const [e] = await db.select().from(tables.expenses).where(eq(tables.expenses.id, p.expenseId))
+        const [e] = await db.select().from(tables.expenses).where(eq(tables.expenses.id, p.expenseId)).for('update')
         // Gasto creado desde este cargo y sin documento adjunto: se quita con la conciliación
         if (e && e.notes?.startsWith('Creado desde el banco') && !e.fileId) {
           await db.delete(tables.expenseTaxLines).where(eq(tables.expenseTaxLines.expenseId, e.id))
           await db.delete(tables.expenses).where(eq(tables.expenses.id, e.id))
         }
         else if (e) {
-          const paidTotal = Math.max(0, round2(e.paidTotal - p.amount))
-          const expDiff = round2(e.total - paidTotal)
-          const full = expDiff <= 0.005 || (expDiff <= MATCH_TOLERANCE && paidTotal >= e.total * 0.95)
-          await db.update(tables.expenses).set({ paidTotal, status: full ? 'paid' : paidTotal <= 0.005 ? 'pending' : 'partial', paidAt: full ? e.paidAt : null }).where(eq(tables.expenses.id, e.id))
+          // Nunca por debajo de cero (o por encima, en el abono de un proveedor)
+          const rest = round2(e.paidTotal - p.amount)
+          const paidTotal = rest * Math.sign(e.total) > 0 ? rest : 0
+          const status = paidTotal ? expensePayState(e.total, paidTotal, MATCH_TOLERANCE) : 'pending'
+          await db.update(tables.expenses).set({ paidTotal, status, paidAt: status === 'paid' ? e.paidAt : null }).where(eq(tables.expenses.id, e.id))
         }
       }
     }
@@ -1006,7 +1048,6 @@ export async function unmatch(company: Company, txId: number, opts: { suggest?: 
   await db.update(tables.bankTransactions).set({
     status: 'pending', paymentId: null, salesDocumentId: null, expenseId: null, groupPaymentIds: null, ownsPayment: false, ignoreReason: null, matchedAt: null, matchedBy: null,
   }).where(eq(tables.bankTransactions.id, tx.id))
-  if (opts.suggest !== false) await suggestMatches(company, [tx.id])
 }
 
 /** Documentos que podrían corresponder a un movimiento (búsqueda manual) */
@@ -1017,63 +1058,56 @@ export async function matchCandidates(company: Company, txId: number, q: string)
   const query = plain(q)
   const hit = (...texts: Array<string | null | undefined>) => !query || texts.some(x => x && plain(x).includes(query))
   const items: Array<{ kind: 'invoice' | 'expense' | 'payment', id: number, title: string, subtitle: string, amount: number, date: string, exact: boolean }> = []
-  if (tx.amount > 0) {
-    const docs = await db.select().from(tables.salesDocuments).where(and(
-      eq(tables.salesDocuments.companyId, company.id), inArray(tables.salesDocuments.kind, ['invoice', 'rectifying']), inArray(tables.salesDocuments.status, ['issued', 'sent', 'partial']),
-    )).orderBy(desc(tables.salesDocuments.issueDate)).limit(300)
-    for (const d of docs) {
-      const pending = round2(d.total - d.paidTotal)
-      if (!hit(d.number, d.customer?.name) || pending <= 0) continue
-      const diff = Math.abs(pending - amount)
-      items.push({ kind: 'invoice', id: d.id, title: `Factura ${d.number}`, subtitle: d.customer?.name ?? '', amount: pending, date: d.issueDate, exact: diff <= MATCH_TOLERANCE })
-    }
+  // Dinero que entra: facturas, cobros y abonos de proveedor. Que sale: gastos, pagos y devoluciones a clientes
+  const inflow = tx.amount > 0
+  const d = tables.salesDocuments
+  const e = tables.expenses
+  const p = tables.payments
+  const t = tables.bankTransactions
+  const exact = (value: number) => Math.abs(value - amount) <= MATCH_TOLERANCE
+  const [docs, expenses, payments, matched] = await Promise.all([
+    db.select({ id: d.id, number: d.number, customer: d.customer, total: d.total, paidTotal: d.paidTotal, issueDate: d.issueDate }).from(d).where(and(
+      eq(d.companyId, company.id), inArray(d.kind, ['invoice', 'rectifying']), inArray(d.status, ['issued', 'sent', 'partial']), inflow ? gt(d.total, 0) : lt(d.total, 0),
+    )).orderBy(desc(d.issueDate)).limit(300),
+    db.select({ id: e.id, number: e.number, supplier: e.supplier, description: e.description, status: e.status, total: e.total, paidTotal: e.paidTotal, issueDate: e.issueDate }).from(e)
+      .where(and(eq(e.companyId, company.id), inflow ? lt(e.total, 0) : gte(e.total, 0))).orderBy(desc(e.issueDate)).limit(400),
+    // Cobros y pagos ya anotados, con su documento
+    db.select({ id: p.id, amount: p.amount, date: p.date, notes: p.notes, salesId: p.salesDocumentId, docNumber: d.number, customer: d.customer, expenseNumber: e.number, supplier: e.supplier, description: e.description })
+      .from(p)
+      .leftJoin(d, and(eq(d.id, p.salesDocumentId), eq(d.companyId, company.id)))
+      .leftJoin(e, and(eq(e.id, p.expenseId), eq(e.companyId, company.id)))
+      .where(and(
+        eq(p.companyId, company.id), or(isNotNull(d.id), isNotNull(e.id)),
+        or(and(eq(p.direction, 'in'), inflow ? gt(p.amount, 0) : lt(p.amount, 0)), and(eq(p.direction, 'out'), inflow ? lt(p.amount, 0) : gt(p.amount, 0))),
+      )).orderBy(desc(p.date)).limit(200),
+    db.select({ id: t.id, paymentId: t.paymentId, groupPaymentIds: t.groupPaymentIds, expenseId: t.expenseId }).from(t)
+      .where(and(eq(t.companyId, company.id), eq(t.status, 'matched'), or(isNotNull(t.paymentId), isNotNull(t.expenseId)))),
+  ])
+  const usedExpenses = new Set(matched.map(m => m.expenseId))
+  const usedPayments = new Set(matched.filter(m => m.id !== tx.id).flatMap(m => [m.paymentId, ...(m.groupPaymentIds ?? [])]))
 
-    // Cobros ya anotados no enlazados a otro movimiento de banco
-    const usedPayments = new Set((await db.select({ paymentId: tables.bankTransactions.paymentId }).from(tables.bankTransactions)
-      .where(and(eq(tables.bankTransactions.companyId, company.id), eq(tables.bankTransactions.status, 'matched'), isNotNull(tables.bankTransactions.paymentId))))
-      .map(p => p.paymentId).filter((x): x is number => x !== tx.paymentId))
-
-    const payments = await db.select().from(tables.payments)
-      .where(and(eq(tables.payments.companyId, company.id), eq(tables.payments.direction, 'in'), isNotNull(tables.payments.salesDocumentId)))
-      .orderBy(desc(tables.payments.date)).limit(100)
-
-    for (const p of payments) {
-      if (usedPayments.has(p.id)) continue
-      const [doc] = await db.select({ number: tables.salesDocuments.number, customer: tables.salesDocuments.customer })
-        .from(tables.salesDocuments).where(eq(tables.salesDocuments.id, p.salesDocumentId!))
-      if (!doc || !hit(doc.number, doc.customer?.name, p.notes)) continue
-      const diff = Math.abs(p.amount - amount)
-      items.push({ kind: 'payment', id: p.id, title: `Cobro ya anotado · Factura ${doc.number}`, subtitle: doc.customer?.name ?? (p.notes || ''), amount: p.amount, date: p.date, exact: diff <= MATCH_TOLERANCE })
-    }
+  for (const doc of docs) {
+    const left = round2(doc.total - doc.paidTotal)
+    const pending = Math.abs(left)
+    if (left * Math.sign(doc.total) <= 0 || !hit(doc.number, doc.customer?.name)) continue
+    items.push({ kind: 'invoice', id: doc.id, title: `Factura ${doc.number}`, subtitle: doc.customer?.name ?? '', amount: pending, date: doc.issueDate, exact: exact(pending) })
   }
-  else {
-    const linked = await db.select({ expenseId: tables.bankTransactions.expenseId }).from(tables.bankTransactions)
-      .where(and(eq(tables.bankTransactions.companyId, company.id), eq(tables.bankTransactions.status, 'matched'), isNotNull(tables.bankTransactions.expenseId)))
-    const used = new Set(linked.map(l => l.expenseId))
-    const rows = await db.select().from(tables.expenses).where(eq(tables.expenses.companyId, company.id)).orderBy(desc(tables.expenses.issueDate)).limit(400)
-    for (const e of rows) {
-      if (used.has(e.id) || !hit(e.number, e.supplier?.name, e.description)) continue
-      const target = e.status === 'paid' ? e.total : round2(e.total - e.paidTotal)
-      const diff = Math.abs(target - amount)
-      items.push({ kind: 'expense', id: e.id, title: e.supplier?.name ?? e.description ?? 'Gasto', subtitle: [e.number ? `Factura ${e.number}` : null, e.status === 'paid' ? 'pagado' : 'pendiente'].filter(Boolean).join(' · '), amount: target, date: e.issueDate, exact: diff <= MATCH_TOLERANCE })
+  for (const x of expenses) {
+    if (usedExpenses.has(x.id) || !hit(x.number, x.supplier?.name, x.description)) continue
+    const value = Math.abs(x.status === 'paid' ? x.total : round2(x.total - x.paidTotal))
+    items.push({ kind: 'expense', id: x.id, title: x.supplier?.name ?? x.description ?? 'Gasto', subtitle: [x.number ? `Factura ${x.number}` : null, x.status === 'paid' ? 'pagado' : 'pendiente'].filter(Boolean).join(' · '), amount: value, date: x.issueDate, exact: exact(value) })
+  }
+  for (const x of payments) {
+    if (usedPayments.has(x.id)) continue
+    const value = Math.abs(x.amount)
+    if (x.salesId) {
+      if (!hit(x.docNumber, x.customer?.name, x.notes)) continue
+      items.push({ kind: 'payment', id: x.id, title: `${inflow ? 'Cobro ya anotado' : 'Devolución ya anotada'} · Factura ${x.docNumber}`, subtitle: x.customer?.name ?? (x.notes || ''), amount: value, date: x.date, exact: exact(value) })
     }
-
-    // Pagos de gastos ya anotados no enlazados a otro movimiento de banco
-    const usedPayments = new Set((await db.select({ paymentId: tables.bankTransactions.paymentId }).from(tables.bankTransactions)
-      .where(and(eq(tables.bankTransactions.companyId, company.id), eq(tables.bankTransactions.status, 'matched'), isNotNull(tables.bankTransactions.paymentId))))
-      .map(p => p.paymentId).filter((x): x is number => x !== tx.paymentId))
-
-    const payments = await db.select().from(tables.payments)
-      .where(and(eq(tables.payments.companyId, company.id), eq(tables.payments.direction, 'out'), isNotNull(tables.payments.expenseId)))
-      .orderBy(desc(tables.payments.date)).limit(100)
-
-    for (const p of payments) {
-      if (usedPayments.has(p.id)) continue
-      const [e] = await db.select({ number: tables.expenses.number, supplier: tables.expenses.supplier, description: tables.expenses.description })
-        .from(tables.expenses).where(eq(tables.expenses.id, p.expenseId!))
-      if (!e || !hit(e.number, e.supplier?.name, e.description, p.notes)) continue
-      const diff = Math.abs(p.amount - amount)
-      items.push({ kind: 'payment', id: p.id, title: `Pago ya anotado · ${e.supplier?.name ?? e.description ?? 'Gasto'}`, subtitle: [e.number ? `Factura ${e.number}` : null, p.notes].filter(Boolean).join(' · '), amount: p.amount, date: p.date, exact: diff <= MATCH_TOLERANCE })
+    else {
+      const name = x.supplier?.name ?? x.description
+      if (!hit(x.expenseNumber, name, x.description, x.notes)) continue
+      items.push({ kind: 'payment', id: x.id, title: `${inflow ? 'Abono ya anotado' : 'Pago ya anotado'} · ${name ?? 'Gasto'}`, subtitle: [x.expenseNumber ? `Factura ${x.expenseNumber}` : null, x.notes].filter(Boolean).join(' · '), amount: value, date: x.date, exact: exact(value) })
     }
   }
   return items

@@ -173,7 +173,7 @@ export async function sendPendingRecords(company: Company): Promise<SendSummary>
   const prevIds = pending.map(p => p.previousId).filter((x): x is number => !!x)
   const prevs = prevIds.length ? await db.select().from(v).where(inArray(v.id, prevIds)) : []
   const rectIds = docs.map(d => d.rectifiesId).filter((x): x is number => !!x)
-  const rects = rectIds.length ? await db.select({ id: tables.salesDocuments.id, number: tables.salesDocuments.number, issueDate: tables.salesDocuments.issueDate }).from(tables.salesDocuments).where(inArray(tables.salesDocuments.id, rectIds)) : []
+  const rects = rectIds.length ? await db.select({ id: tables.salesDocuments.id, number: tables.salesDocuments.number, issueDate: tables.salesDocuments.issueDate }).from(tables.salesDocuments).where(and(eq(tables.salesDocuments.companyId, company.id), inArray(tables.salesDocuments.id, rectIds))) : []
   const [companies] = await db.select({ n: sql<number>`count(*)` }).from(tables.companies)
   const multiple = Number(companies?.n ?? 1) > 1
 
@@ -237,7 +237,7 @@ export async function recordXml(company: Company, id: number) {
   const [doc] = await db.select().from(tables.salesDocuments).where(eq(tables.salesDocuments.id, record.salesDocumentId))
   const lines = await db.select().from(tables.salesDocumentLines).where(eq(tables.salesDocumentLines.documentId, record.salesDocumentId))
   const [previous] = record.previousId ? await db.select().from(v).where(eq(v.id, record.previousId)) : []
-  const [rect] = doc?.rectifiesId ? await db.select({ number: tables.salesDocuments.number, issueDate: tables.salesDocuments.issueDate }).from(tables.salesDocuments).where(eq(tables.salesDocuments.id, doc.rectifiesId)) : []
+  const [rect] = doc?.rectifiesId ? await db.select({ number: tables.salesDocuments.number, issueDate: tables.salesDocuments.issueDate }).from(tables.salesDocuments).where(and(eq(tables.salesDocuments.id, doc.rectifiesId), eq(tables.salesDocuments.companyId, company.id))) : []
   const [companies] = await db.select({ n: sql<number>`count(*)` }).from(tables.companies)
   return soapEnvelope(company, [registroAltaXml(company, { record, previous: previous ?? null, doc: doc!, lines: lines.sort((a, b) => a.position - b.position), rectified: rect?.number ? { number: rect.number, issueDate: rect.issueDate } : null }, Number(companies?.n ?? 1) > 1)])
 }

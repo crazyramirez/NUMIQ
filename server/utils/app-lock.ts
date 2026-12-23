@@ -40,33 +40,37 @@ export interface LockStatus {
 }
 
 /** Modo y llaves de cada usuario: se miran en cada petición, así que se recuerdan unos segundos */
-const infoCache = new Map<number, { at: number, mode: LockMode, keys: string[] }>()
+interface AccountInfo { at: number, mode: LockMode, keys: string[], email: string | null, validFrom: number }
+const infoCache = new Map<number, AccountInfo>()
 const INFO_TTL = 10_000
 
-async function lockInfo(userId: number) {
+async function lockInfo(userId: number): Promise<AccountInfo> {
   const hit = infoCache.get(userId)
   if (hit && Date.now() - hit.at < INFO_TTL) return hit
   const db = useDb()
   const [[user], keys] = await Promise.all([
-    db.select({ mode: tables.users.lockMode }).from(tables.users).where(eq(tables.users.id, userId)),
+    db.select({ mode: tables.users.lockMode, email: tables.users.email, validFrom: tables.users.sessionsValidFrom }).from(tables.users).where(eq(tables.users.id, userId)),
     db.select({ id: tables.userPasskeys.id }).from(tables.userPasskeys).where(eq(tables.userPasskeys.userId, userId)),
   ])
   if (infoCache.size > 5000) infoCache.clear()
-  const info = { at: Date.now(), mode: user?.mode ?? 'off', keys: keys.map(k => k.id) }
+  const info = { at: Date.now(), mode: user?.mode ?? 'off' as const, keys: keys.map(k => k.id), email: user?.email ?? null, validFrom: user?.validFrom ?? 0 }
   infoCache.set(userId, info)
   return info
 }
 
-/** Tras cambiar el modo o las llaves: que cuente ya en la siguiente petición */
-export function forgetLockInfo(userId: number) {
-  infoCache.delete(userId)
+/** Tras cambiar el modo, las llaves o cerrar sesiones: que cuente ya en la siguiente petición */
+export function forgetLockInfo(userId?: number) {
+  if (userId) infoCache.delete(userId)
+  else infoCache.clear()
 }
 
 export async function lockStatus(event: H3Event): Promise<LockStatus | null> {
   const session = await getUserSession(event)
   if (!session.user) return null
   const lock: SessionLock = session.secure?.lock ?? {}
-  const { mode, keys } = await lockInfo(session.user.id)
+  const { mode, keys, email, validFrom } = await lockInfo(session.user.id)
+  // Cerrada desde otro dispositivo, contraseña cambiada o cuenta eliminada: como si no hubiera sesión
+  if (!sessionAlive(session, { email, sessionsValidFrom: validFrom })) return null
   const bound = !!lock.key && (lock.key === '*' ? keys.length > 0 : keys.includes(lock.key))
   const now = Date.now()
   const locked = bound && (

@@ -16,7 +16,7 @@ const contacts = ref<ContactOpt[]>([])
 const categories = ref<Category[]>([])
 
 watch(direction, async (d) => {
-  contacts.value = await $fetch<ContactOpt[]>('/api/contacts', { query: { role: d === 'issued' ? 'client' : 'supplier', limit: 500 } }).catch(() => [])
+  contacts.value = await $fetch<ContactOpt[]>('/api/contacts', { query: { role: d === 'issued' ? 'client' : 'supplier' } }).catch(() => [])
 }, { immediate: true })
 onMounted(async () => {
   categories.value = await $fetch<Category[]>('/api/categories').catch(() => [])

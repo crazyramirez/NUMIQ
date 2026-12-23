@@ -1,5 +1,3 @@
-import { lookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
 import { and, eq } from 'drizzle-orm'
 import type { CalendarItem } from '../../shared/utils/calendar'
 
@@ -28,60 +26,17 @@ export function normalizeFeedUrl(raw: string) {
   return url.toString()
 }
 
-function privateAddress(ip: string) {
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split('.').map(Number) as [number, number]
-    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224
-  }
-  const v = ip.toLowerCase()
-  if (v.startsWith('::ffff:')) return privateAddress(v.slice(7))
-  return v === '::' || v === '::1' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80') || v.startsWith('ff')
-}
-
-async function assertPublicHost(url: URL) {
-  const host = url.hostname.replace(/^\[|\]$/g, '')
-  const addresses = isIP(host) ? [host] : (await lookup(host, { all: true }).catch(() => [])).map(a => a.address)
-  if (!addresses.length) throw new Error('No se encuentra el servidor de ese calendario')
-  if (addresses.some(privateAddress)) throw new Error('Esa dirección no es pública')
-}
-
-/** Descarga el .ics siguiendo hasta 3 redirecciones, cada una comprobada */
+/** Descarga el .ics (solo de direcciones públicas, también tras cada redirección) */
 export async function fetchIcs(raw: string) {
-  let url = new URL(normalizeFeedUrl(raw))
-  for (let hop = 0; hop < 4; hop++) {
-    await assertPublicHost(url)
-    const res = await fetch(url, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { 'accept': 'text/calendar, text/plain;q=0.8, */*;q=0.5', 'user-agent': 'NUMIQ-Calendar/1.0' },
-    })
-    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-      url = new URL(res.headers.get('location')!, url)
-      if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Redirección no válida')
-      continue
-    }
-    if (res.status === 401 || res.status === 403) throw new Error('El calendario no es público o la dirección secreta ha cambiado')
-    if (res.status === 404) throw new Error('No existe ningún calendario en esa dirección')
-    if (!res.ok) throw new Error(`El servidor del calendario respondió ${res.status}`)
-    const declared = Number(res.headers.get('content-length') || 0)
-    if (declared > MAX_BYTES) throw new Error('El calendario es demasiado grande')
-    const reader = res.body?.getReader()
-    if (!reader) return ''
-    const chunks: Uint8Array[] = []
-    let size = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > MAX_BYTES) {
-        await reader.cancel()
-        throw new Error('El calendario es demasiado grande')
-      }
-      chunks.push(value)
-    }
-    return Buffer.concat(chunks).toString('utf8')
-  }
-  throw new Error('Demasiadas redirecciones')
+  const res = await fetchPublic(normalizeFeedUrl(raw), {
+    maxBytes: MAX_BYTES,
+    timeoutMs: TIMEOUT_MS,
+    headers: { 'accept': 'text/calendar, text/plain;q=0.8, */*;q=0.5', 'user-agent': 'NUMIQ-Calendar/1.0' },
+  })
+  if (res.status === 401 || res.status === 403) throw new Error('El calendario no es público o la dirección secreta ha cambiado')
+  if (res.status === 404) throw new Error('No existe ningún calendario en esa dirección')
+  if (res.status < 200 || res.status >= 300) throw new Error(`El servidor del calendario respondió ${res.status}`)
+  return res.body.toString('utf8')
 }
 
 /** Ventana que se guarda: medio año atrás y año y medio adelante */
@@ -91,6 +46,13 @@ function feedWindow() {
 }
 
 type Feed = typeof tables.calendarFeeds.$inferSelect
+
+/** Motivo para el usuario: los errores de red de Node (con direcciones internas) no se enseñan */
+function feedError(err: unknown) {
+  const e = err as Error & { code?: string }
+  if (e.name === 'TimeoutError' || e.name === 'AbortError') return 'El calendario tarda demasiado en responder'
+  return e.code || !e.message ? 'No se pudo conectar con el servidor del calendario' : e.message
+}
 
 export async function syncFeed(feed: Feed) {
   const db = useDb()
@@ -102,7 +64,7 @@ export async function syncFeed(feed: Feed) {
     return { ok: true as const, count: events.length, events }
   }
   catch (err) {
-    const message = (err as Error).name === 'TimeoutError' ? 'El calendario tarda demasiado en responder' : (err as Error).message || 'No se pudo leer el calendario'
+    const message = feedError(err)
     await db.update(tables.calendarFeeds).set({ lastSyncAt: new Date(), lastError: message.slice(0, 300) }).where(eq(tables.calendarFeeds.id, feed.id))
     return { ok: false as const, error: message }
   }

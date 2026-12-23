@@ -113,12 +113,21 @@ export interface ReportMetrics {
   base115: number
   irpf115: number
   expenseCount: number
+  /** Lo que suma al 303 la inversión del sujeto pasivo: el IVA autorrepercutido que no se puede deducir */
+  reverseVat: number
+  /** Ingresos y gastos para el 130 (con el IVA no deducible y el recargo): no son los del beneficio */
+  fiscalIncome: number
+  fiscalExpenses: number
 }
 
 const emptyMetrics = (): ReportMetrics => ({
   income: 0, vatCharged: 0, surchargeCharged: 0, irpfWithheld: 0, invoices: 0, rectifying: 0,
   expenses: 0, deductibleExpenses: 0, vatSupported: 0, vatDeductible: 0, base111: 0, irpf111: 0, base115: 0, irpf115: 0, expenseCount: 0,
+  reverseVat: 0, fiscalIncome: 0, fiscalExpenses: 0,
 })
+
+/** Resultado del 303: a cero si el régimen de IVA no lo presenta */
+const vatResultOf = (m: ReportMetrics, files: boolean) => (files ? round2(m.vatCharged + m.surchargeCharged + m.reverseVat - m.vatDeductible) : 0)
 
 function addMetrics(a: ReportMetrics, b: ReportMetrics): ReportMetrics {
   const out = emptyMetrics()
@@ -127,8 +136,10 @@ function addMetrics(a: ReportMetrics, b: ReportMetrics): ReportMetrics {
 }
 
 /** Cifras por mes ('YYYY-MM') de un rango */
-async function monthlyMetrics(companyId: number, from: string, to: string) {
+async function monthlyMetrics(company: Company, from: string, to: string) {
   const db = useDb()
+  const companyId = company.id
+  const files = filesVat(company)
   const cat = tables.categories
   const ym = (col: unknown) => sql<string>`DATE_FORMAT(${col}, '%Y-%m')`
   const isRent = sql`COALESCE(${cat.accountCode} = '621', 0)`
@@ -148,11 +159,14 @@ async function monthlyMetrics(companyId: number, from: string, to: string) {
       expenses: n(sql`SUM(${E().taxBase})`),
       deductibleExpenses: n(sql`SUM(CASE WHEN ${E().isInvestment} THEN 0 ELSE ${E().taxBase} * ${E().deductiblePct} / 100 END)`),
       vatSupported: n(sql`SUM(${E().vatTotal})`),
-      vatDeductible: n(sql`SUM(${E().vatTotal} * ${E().vatDeductiblePct} / 100)`),
-      base111: n(sql`SUM(CASE WHEN ${E().irpfTotal} > 0 AND NOT ${isRent} THEN ${E().taxBase} ELSE 0 END)`),
-      irpf111: n(sql`SUM(CASE WHEN ${E().irpfTotal} > 0 AND NOT ${isRent} THEN ${E().irpfTotal} ELSE 0 END)`),
-      base115: n(sql`SUM(CASE WHEN ${E().irpfTotal} > 0 AND ${isRent} THEN ${E().taxBase} ELSE 0 END)`),
-      irpf115: n(sql`SUM(CASE WHEN ${E().irpfTotal} > 0 AND ${isRent} THEN ${E().irpfTotal} ELSE 0 END)`),
+      vatDeductible: files ? n(sql`SUM(${E().vatTotal} * ${E().vatDeductiblePct} / 100)`) : n(sql`0`),
+      reverseVat: n(sql`SUM(${reverseChargeVatSql()})`),
+      fiscalExpenses: n(sql`SUM(${fiscalExpenseSql(files)})`),
+      // Los abonos de proveedores con retención también cuentan: restan
+      base111: n(sql`SUM(CASE WHEN ${E().irpfTotal} <> 0 AND NOT ${isRent} THEN ${E().taxBase} ELSE 0 END)`),
+      irpf111: n(sql`SUM(CASE WHEN ${E().irpfTotal} <> 0 AND NOT ${isRent} THEN ${E().irpfTotal} ELSE 0 END)`),
+      base115: n(sql`SUM(CASE WHEN ${E().irpfTotal} <> 0 AND ${isRent} THEN ${E().taxBase} ELSE 0 END)`),
+      irpf115: n(sql`SUM(CASE WHEN ${E().irpfTotal} <> 0 AND ${isRent} THEN ${E().irpfTotal} ELSE 0 END)`),
       expenseCount: n(sql`COUNT(*)`),
     }).from(E()).leftJoin(cat, eq(cat.id, E().categoryId)).where(expensesIn(companyId, from, to)).groupBy(ym(E().issueDate)),
   ])
@@ -162,7 +176,9 @@ async function monthlyMetrics(companyId: number, from: string, to: string) {
     return map.get(m)!
   }
   for (const r of sales) Object.assign(get(r.month), { income: r.income, vatCharged: r.vatCharged, surchargeCharged: r.surchargeCharged, irpfWithheld: r.irpfWithheld, invoices: r.invoices, rectifying: r.rectifying })
-  for (const r of exps) Object.assign(get(r.month), { expenses: r.expenses, deductibleExpenses: r.deductibleExpenses, vatSupported: r.vatSupported, vatDeductible: r.vatDeductible, base111: r.base111, irpf111: r.irpf111, base115: r.base115, irpf115: r.irpf115, expenseCount: r.expenseCount })
+  for (const r of exps) Object.assign(get(r.month), { expenses: r.expenses, deductibleExpenses: r.deductibleExpenses, vatSupported: r.vatSupported, vatDeductible: r.vatDeductible, base111: r.base111, irpf111: r.irpf111, base115: r.base115, irpf115: r.irpf115, expenseCount: r.expenseCount, reverseVat: r.reverseVat, fiscalExpenses: r.fiscalExpenses })
+  // En recargo de equivalencia el IVA cobrado no se liquida: es un ingreso más
+  for (const m of map.values()) m.fiscalIncome = m.income + (company.vatRegime === 'recargo_equivalencia' ? m.vatCharged + m.surchargeCharged : 0)
   return map
 }
 
@@ -173,8 +189,8 @@ function sumMonths(map: Map<string, ReportMetrics>, from: string, to: string) {
   return acc
 }
 
-async function metricsBetween(companyId: number, from: string, to: string) {
-  return sumMonths(await monthlyMetrics(companyId, from, to), from, to)
+async function metricsBetween(company: Company, from: string, to: string) {
+  return sumMonths(await monthlyMetrics(company, from, to), from, to)
 }
 
 export interface VatGroup {
@@ -189,7 +205,7 @@ export interface VatGroup {
  * IVA repercutido por factura y tipo. Igual que el cálculo de la factura (cuota por tipo sobre la
  * suma de bases); si la factura tiene un único tipo se usa su cuota guardada (importadas).
  */
-async function salesVatGroups(companyId: number, from: string, to: string) {
+async function salesVatGroups(companyId: number, from: string, to: string, kind?: 'invoice' | 'rectifying') {
   const l = tables.salesDocumentLines
   const rows = await useDb().select({
     docId: l.documentId,
@@ -199,7 +215,7 @@ async function salesVatGroups(companyId: number, from: string, to: string) {
     vatTotal: S().vatTotal,
     surchargeTotal: S().surchargeTotal,
   }).from(l).innerJoin(S(), eq(S().id, l.documentId))
-    .where(salesIn(companyId, from, to))
+    .where(and(salesIn(companyId, from, to), kind ? eq(S().kind, kind) : undefined))
     .groupBy(l.documentId, l.vatRate, l.surchargeRate, S().vatTotal, S().surchargeTotal)
   const byDoc = new Map<number, Array<VatGroup & { vatTotal: number, surchargeTotal: number }>>()
   for (const r of rows) {
@@ -231,8 +247,13 @@ function groupByRate(groups: VatGroup[]) {
   return [...map.values()].sort((a, b) => b.rate - a.rate)
 }
 
-/** IVA soportado por tipo (desglose de cada gasto) y su parte deducible */
-async function supportedVatByRate(companyId: number, from: string, to: string) {
+/** IVA repercutido por tipo, solo de las facturas o solo de las rectificativas: el 303 las declara en casillas distintas */
+export async function salesVatByRate(companyId: number, from: string, to: string, kind: 'invoice' | 'rectifying') {
+  return groupByRate([...(await salesVatGroups(companyId, from, to, kind)).values()].flat())
+}
+
+/** IVA soportado por tipo (desglose de cada gasto) y su parte deducible (ninguna si el régimen no presenta el 303) */
+async function supportedVatByRate(companyId: number, from: string, to: string, deducts: boolean) {
   const t = tables.expenseTaxLines
   const rows = await useDb().select({
     rate: t.vatRate,
@@ -244,7 +265,7 @@ async function supportedVatByRate(companyId: number, from: string, to: string) {
     .where(expensesIn(companyId, from, to))
     .groupBy(t.vatRate)
     .orderBy(desc(t.vatRate))
-  return rows.map(r => ({ rate: r.rate, base: round2(r.base), vat: round2(r.vat), deductible: round2(r.deductible), surcharge: round2(r.surcharge) }))
+  return rows.map(r => ({ rate: r.rate, base: round2(r.base), vat: round2(r.vat), deductible: deducts ? round2(r.deductible) : 0, surcharge: round2(r.surcharge) }))
 }
 
 async function topClientsReport(companyId: number, from: string, to: string, limit = 8) {
@@ -293,8 +314,8 @@ async function periodCounters(companyId: number, from: string, to: string) {
   const [[clients], [w], [dso]] = await Promise.all([
     db.select({ n: sql<number>`COUNT(DISTINCT ${S().contactId})`.mapWith(Number) }).from(S()).where(salesIn(companyId, from, to)),
     db.select({
-      r111: sql<number>`COUNT(DISTINCT CASE WHEN ${E().irpfTotal} > 0 AND NOT ${isRent} THEN ${E().supplierId} END)`.mapWith(Number),
-      r115: sql<number>`COUNT(DISTINCT CASE WHEN ${E().irpfTotal} > 0 AND ${isRent} THEN ${E().supplierId} END)`.mapWith(Number),
+      r111: sql<number>`COUNT(DISTINCT CASE WHEN ${E().irpfTotal} <> 0 AND NOT ${isRent} THEN ${E().supplierId} END)`.mapWith(Number),
+      r115: sql<number>`COUNT(DISTINCT CASE WHEN ${E().irpfTotal} <> 0 AND ${isRent} THEN ${E().supplierId} END)`.mapWith(Number),
     }).from(E()).leftJoin(cat, eq(cat.id, E().categoryId)).where(expensesIn(companyId, from, to)),
     db.select({
       days: sql<number | null>`AVG(DATEDIFF(${lastPay.day}, ${S().issueDate}))`.mapWith(v => (v == null ? null : Number(v))),
@@ -357,21 +378,16 @@ export interface ReportColumn {
   corporateTax: number | null
 }
 
-/** Pagos fraccionados del 130 trimestre a trimestre (acumulado del año, menos lo ya ingresado) */
-function model130ByQuarter(months: Map<string, ReportMetrics>, year: number) {
-  const out: number[] = []
-  let paid = 0
-  for (const q of [1, 2, 3, 4] as Quarter[]) {
+/** Pagos fraccionados del 130 trimestre a trimestre, con el mismo cálculo que el borrador del modelo */
+function model130ByQuarter(months: Map<string, ReportMetrics>, company: Company, year: number, filed: Array<number | null>) {
+  const quarters = ([1, 2, 3, 4] as Quarter[]).map((q) => {
     const acc = sumMonths(months, `${year}-01-01`, quarterRange(year, q).to)
-    const net = round2(acc.income - acc.deductibleExpenses)
-    const result = Math.max(0, round2(Math.max(0, net) * 0.2 - acc.irpfWithheld - paid))
-    out.push(result)
-    paid = round2(paid + result)
-  }
-  return out
+    return { income: acc.fiscalIncome, expenses: acc.fiscalExpenses, withheld: acc.irpfWithheld }
+  })
+  return model130Quarters(quarters, { year, simplified: company.taxRegime === 'directa_simplificada', filed }).map(x => x.result)
 }
 
-const pnl = (m: ReportMetrics) => ({
+const pnl = (m: ReportMetrics, files: boolean) => ({
   income: m.income,
   expenses: m.expenses,
   deductibleExpenses: m.deductibleExpenses,
@@ -380,11 +396,11 @@ const pnl = (m: ReportMetrics) => ({
   margin: m.income ? round2((m.income - m.expenses) / m.income * 100) : null,
   invoices: m.invoices,
   avgTicket: m.invoices ? round2(m.income / m.invoices) : null,
-  vatResult: round2(m.vatCharged + m.surchargeCharged - m.vatDeductible),
+  vatResult: vatResultOf(m, files),
 })
 
 export async function buildReport(company: Company, period: ReportPeriod) {
-  const today = toISODate(new Date())
+  const today = madridToday()
   const { previous, lastYear } = comparisons(period)
   const prevRange = matchElapsed(period, previous, today)
   const lastRange = lastYear ? matchElapsed(period, lastYear, today) : null
@@ -392,34 +408,36 @@ export async function buildReport(company: Company, period: ReportPeriod) {
 
   const yearFrom = `${period.year}-01-01`
   const yearTo = `${period.year}-12-31`
-  const [yearMonths, prevM, lastM, vatGroups, supported, clients, suppliers, categories, counters, aging, pay] = await Promise.all([
-    monthlyMetrics(company.id, yearFrom, yearTo),
-    metricsBetween(company.id, prevRange.from, prevRange.to),
-    lastRange ? metricsBetween(company.id, lastRange.from, lastRange.to) : Promise.resolve(null),
+  const files = filesVat(company)
+  const applies130 = company.kind === 'autonomo' && company.taxRegime !== 'modulos'
+  const [yearMonths, prevM, lastM, vatGroups, supported, clients, suppliers, categories, counters, aging, pay, filed] = await Promise.all([
+    monthlyMetrics(company, yearFrom, yearTo),
+    metricsBetween(company, prevRange.from, prevRange.to),
+    lastRange ? metricsBetween(company, lastRange.from, lastRange.to) : Promise.resolve(null),
     salesVatGroups(company.id, period.from, period.to),
-    supportedVatByRate(company.id, period.from, period.to),
+    supportedVatByRate(company.id, period.from, period.to, files),
     topClientsReport(company.id, period.from, period.to),
     topSuppliersReport(company.id, period.from, period.to),
     expensesByCategory(company.id, period.from, period.to),
     periodCounters(company.id, period.from, period.to),
     receivablesAging(company.id, today),
     payables(company.id),
+    applies130 ? filed130(company.id, period.year) : Promise.resolve([]),
   ])
 
   const current = sumMonths(yearMonths, period.from, period.to)
-  const applies130 = company.kind === 'autonomo' && company.taxRegime !== 'modulos'
-  const m130 = applies130 ? model130ByQuarter(yearMonths, period.year) : null
+  const m130 = applies130 ? model130ByQuarter(yearMonths, company, period.year, filed) : null
 
   // Sociedades: el impuesto del año se reparte por periodos con su tipo efectivo (tramos y bases negativas incluidos)
   const corporate = company.kind === 'sociedad' ? await corporateEstimate(company, period.year) : null
   const corporateRate = corporate && corporate.result > 0 ? corporate.quota / corporate.result : 0
-  const corporateTax = (m: ReportMetrics) => (corporate ? round2(Math.max(0, m.income - m.deductibleExpenses) * corporateRate) : null)
+  const corporateTax = (m: ReportMetrics) => (corporate ? round2(Math.max(0, m.fiscalIncome - m.fiscalExpenses) * corporateRate) : null)
 
   // Columnas: trimestres de un año o meses de un trimestre
   const columns: ReportColumn[] = []
   const column = (key: string, label: string, from: string, to: string, q: Quarter | null): ReportColumn => {
     const m = sumMonths(yearMonths, from, to)
-    return { key, label, from, to, future: from > today, metrics: m, profit: round2(m.income - m.expenses), vatResult: round2(m.vatCharged + m.surchargeCharged - m.vatDeductible), m130: m130 && q ? m130[q - 1]! : null, corporateTax: corporateTax(m) }
+    return { key, label, from, to, future: from > today, metrics: m, profit: round2(m.income - m.expenses), vatResult: vatResultOf(m, files), m130: m130 && q ? m130[q - 1]! : null, corporateTax: corporateTax(m) }
   }
   if (period.granularity === 'year') {
     for (const q of [1, 2, 3, 4] as Quarter[]) {
@@ -454,10 +472,10 @@ export async function buildReport(company: Company, period: ReportPeriod) {
     company: { name: company.tradeName || company.legalName, legalName: company.legalName, nif: company.nif, kind: company.kind, applies130 },
     period: { ...period, partial, today },
     compare: {
-      previous: { ...prevRange, ...pnl(prevM) },
-      lastYear: lastRange && lastM ? { ...lastRange, ...pnl(lastM) } : null,
+      previous: { ...prevRange, ...pnl(prevM, files) },
+      lastYear: lastRange && lastM ? { ...lastRange, ...pnl(lastM, files) } : null,
     },
-    pnl: pnl(current),
+    pnl: pnl(current, files),
     metrics: current,
     columns,
     monthly,
@@ -469,7 +487,9 @@ export async function buildReport(company: Company, period: ReportPeriod) {
         supported: current.vatSupported,
         deductible: vatDeductible,
         nonDeductible: round2(current.vatSupported - vatDeductible),
-        result: round2(vatCharged - vatDeductible),
+        /** IVA autorrepercutido en compras con inversión del sujeto pasivo que no se puede deducir */
+        reverseCharge: files ? current.reverseVat : 0,
+        result: vatResultOf(current, files),
       },
     },
     irpf: {
@@ -663,7 +683,7 @@ function summaryRows(r: Report): XCell[][] {
       : []),
     line('IVA repercutido', m => round2(m.vatCharged + m.surchargeCharged), r.vat.totals.charged),
     line('IVA soportado deducible', m => m.vatDeductible, r.vat.totals.deductible),
-    line('Resultado IVA (303)', m => round2(m.vatCharged + m.surchargeCharged - m.vatDeductible), r.vat.totals.result),
+    line('Resultado IVA (303)', (_m, c) => c?.vatResult ?? null, r.vat.totals.result),
     line('Retenciones que te practican', m => m.irpfWithheld, r.irpf.withheld.amount),
     line('Retenciones a profesionales (111)', m => m.irpf111, r.irpf.m111.amount),
     line('Retenciones de alquileres (115)', m => m.irpf115, r.irpf.m115.amount),
@@ -736,6 +756,7 @@ function vatRows(r: Report): XCell[][] {
     ...r.vat.supported.map(g => [`${g.rate} %`, xMoney(g.base), xMoney(g.vat), xMoney(g.deductible)]),
     ['Total soportado', xMoney(r.vat.supported.reduce((s, g) => s + g.base, 0)), xMoney(r.vat.totals.supported), xMoney(r.vat.totals.deductible)],
     [],
+    ...(r.vat.totals.reverseCharge ? [['Inversión del sujeto pasivo (parte no deducible)', xMoney(r.vat.totals.reverseCharge)]] : []),
     ['Resultado (repercutido − deducible)', xMoney(r.vat.totals.result)],
   ]
 }
@@ -763,7 +784,9 @@ function csvValue(c: XCell): string {
     if (c.z === EUR_FORMAT) return c.v.toFixed(2).replace('.', ',')
     return String(c.z.includes('%') ? round2(c.v * 100) : c.v).replace('.', ',')
   }
-  const s = typeof c === 'number' ? String(c).replace('.', ',') : c
+  // Un texto que empieza como una fórmula (el nombre de un cliente, el concepto de una factura recibida) se abriría
+  // como tal en Excel: con el apóstrofo se queda en texto
+  const s = typeof c === 'number' ? String(c).replace('.', ',') : /^(?:[=+@\t\r]|-.)/.test(c) ? `'${c}` : c
   return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 

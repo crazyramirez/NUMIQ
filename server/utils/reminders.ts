@@ -52,7 +52,7 @@ export interface ReminderItem {
 }
 
 /** Facturas vencidas sin cobrar y en qué punto de la secuencia de avisos está cada una */
-export async function reminderQueue(company: Company, today = toISODate(new Date())): Promise<ReminderItem[]> {
+export async function reminderQueue(company: Company, today = madridToday()): Promise<ReminderItem[]> {
   const s = reminderSettings(company)
   const db = useDb()
   const d = tables.salesDocuments
@@ -65,11 +65,15 @@ export async function reminderQueue(company: Company, today = toISODate(new Date
   if (!docs.length) return []
   const ids = docs.map(x => x.id)
   const contactIds = [...new Set(docs.map(x => x.contactId).filter((x): x is number => !!x))]
-  const [contacts, emails] = await Promise.all([
+  const [contacts, emails, credits] = await Promise.all([
     contactIds.length ? db.select({ id: tables.contacts.id, email: tables.contacts.email }).from(tables.contacts).where(inArray(tables.contacts.id, contactIds)) : [],
     db.select({ docId: tables.sentEmails.salesDocumentId, status: tables.sentEmails.status, createdAt: tables.sentEmails.createdAt }).from(tables.sentEmails)
       .where(and(eq(tables.sentEmails.companyId, company.id), eq(tables.sentEmails.kind, 'reminder'), inArray(tables.sentEmails.salesDocumentId, ids))),
+    // Rectificativas emitidas que restan: lo que aún no se ha devuelto deja de reclamarse
+    db.select({ invoiceId: d.rectifiesId, total: d.total, paidTotal: d.paidTotal }).from(d)
+      .where(and(eq(d.companyId, company.id), eq(d.kind, 'rectifying'), inArray(d.status, ['issued', 'sent', 'partial']), inArray(d.rectifiesId, ids), lt(d.total, 0))),
   ])
+  const creditOf = (id: number) => credits.filter(c => c.invoiceId === id).reduce((sum, c) => sum + c.total - c.paidTotal, 0)
   const emailOf = new Map(contacts.map(c => [c.id, c.email]))
 
   const items = docs.map((doc): ReminderItem => {
@@ -95,7 +99,7 @@ export async function reminderQueue(company: Company, today = toISODate(new Date
       customer: doc.customer?.name ?? 'Cliente',
       contactId: doc.contactId,
       email,
-      pending: round2(doc.total - doc.paidTotal),
+      pending: round2(doc.total - doc.paidTotal + creditOf(doc.id)),
       dueDate: due,
       overdueDays: dayDiff(due, today),
       sent,

@@ -6,6 +6,19 @@ export function sessionUser(u: { id: number, email: string, name: string, avatar
   return { id: u.id, email: u.email, name: u.name, avatarUrl: u.avatarUrl ?? null }
 }
 
+/** ¿Sigue valiendo esta sesión? La cookie dura 30 días: aquí se corta si se cerró desde otro dispositivo o se cambió la contraseña */
+export function sessionAlive(session: { user?: { email: string }, loggedInAt?: number }, account: { email: string | null, sessionsValidFrom: number }) {
+  return !!session.user && session.user.email === account.email && (session.loggedInAt ?? 0) >= account.sessionsValidFrom
+}
+
+/** Cierra la sesión de la cuenta en todos los dispositivos menos en este */
+export async function renewSession(event: H3Event, userId: number) {
+  const at = Date.now()
+  await useDb().update(tables.users).set({ sessionsValidFrom: at }).where(eq(tables.users.id, userId))
+  await setUserSession(event, { loggedInAt: at })
+  forgetLockInfo(userId)
+}
+
 export async function requireUser(event: H3Event) {
   const session = await requireUserSession(event)
   const [user] = await useDb()
@@ -16,12 +29,13 @@ export async function requireUser(event: H3Event) {
       avatarUrl: tables.users.avatarUrl,
       currentCompanyId: tables.users.currentCompanyId,
       emailVerifiedAt: tables.users.emailVerifiedAt,
+      sessionsValidFrom: tables.users.sessionsValidFrom,
     })
     .from(tables.users)
     .where(eq(tables.users.id, session.user.id))
-  if (!user) {
+  if (!user || !sessionAlive(session, user)) {
     await clearUserSession(event)
-    throw createError({ statusCode: 401, statusMessage: 'Sesión no válida' })
+    throw createError({ statusCode: 401, statusMessage: 'Tu sesión se ha cerrado: vuelve a entrar' })
   }
   return user
 }
@@ -79,6 +93,6 @@ export function idParam(event: H3Event, name = 'id') {
 export async function audit(event: H3Event, entry: { companyId?: number | null, userId?: number | null, action: string, entity?: string, entityId?: number, data?: Record<string, unknown> }) {
   await useDb().insert(tables.auditLog).values({
     ...entry,
-    ip: getRequestIP(event, { xForwardedFor: true })?.slice(0, 45) ?? null,
+    ip: clientIp(event),
   }).catch(err => console.error('[audit]', err))
 }

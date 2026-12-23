@@ -89,10 +89,13 @@ const allText = computed(() => draft.value?.boxes.map(b => `[${b.box}] ${b.label
 const informative = computed(() => !!draft.value?.table)
 const tableTsv = computed(() => draft.value?.table ? [draft.value.table.columns, ...draft.value.table.rows].map(r => r.map(c => (typeof c === 'number' ? c.toFixed(2).replace('.', ',') : c)).join('\t')).join('\n') : '')
 
+/** Un nombre que empiece por «=», «+», «-» o «@» se ejecutaría como fórmula al abrirlo en Excel: con apóstrofo es texto */
+const csvText = (s: string) => (/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')
+
 function downloadCsv() {
   if (!draft.value?.table) return
   const t = draft.value.table
-  const csv = [t.columns, ...t.rows].map(r => r.map(c => (typeof c === 'number' ? c.toFixed(2).replace('.', ',') : `"${String(c).replace(/"/g, '""')}"`)).join(';')).join('\r\n')
+  const csv = [t.columns, ...t.rows].map(r => r.map(c => (typeof c === 'number' ? c.toFixed(2).replace('.', ',') : `"${csvText(String(c))}"`)).join(';')).join('\r\n')
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }))
   a.download = `modelo-${draft.value.model}-${draft.value.year}.csv`

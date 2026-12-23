@@ -9,7 +9,7 @@ export type CalendarLayer = 'income' | 'expense' | 'tax' | 'quote' | 'recurring'
 export const CALENDAR_LAYERS: ReadonlyArray<{ key: Exclude<CalendarLayer, 'feed'>, label: string, icon: string, color: CalendarColor, hint: string }> = [
   { key: 'income', label: 'Cobros', icon: 'ph:receipt', color: 'brand', hint: 'Facturas emitidas, vencimientos y cobros' },
   { key: 'expense', label: 'Pagos', icon: 'ph:wallet', color: 'amber', hint: 'Gastos, vencimientos y pagos' },
-  { key: 'tax', label: 'Hacienda', icon: 'ph:bank', color: 'red', hint: 'Plazos de los modelos de la AEAT' },
+  { key: 'tax', label: 'Hacienda', icon: 'ph:bank', color: 'teal', hint: 'Plazos de los modelos de la AEAT. En rojo, solo lo que se ha pasado de plazo' },
   { key: 'quote', label: 'Presupuestos', icon: 'ph:file-text', color: 'sky', hint: 'Enviados y fecha de validez' },
   { key: 'recurring', label: 'Recurrentes', icon: 'ph:arrows-clockwise', color: 'violet', hint: 'Facturas y gastos fijos previstos' },
   { key: 'event', label: 'Mis eventos', icon: 'ph:calendar-check', color: 'green', hint: 'Citas, reuniones y tareas' },
@@ -53,7 +53,8 @@ export interface CalendarItem {
   amount?: number | null
   /** Signo del importe: entra o sale */
   flow?: 'in' | 'out' | null
-  status?: 'overdue' | 'pending' | 'done' | 'today' | null
+  /** none: un plazo de Hacienda en el que no hay nada que presentar */
+  status?: 'overdue' | 'pending' | 'done' | 'today' | 'none' | null
   color: CalendarColor
   icon: string
   /** Pantalla de NUMIQ que lo abre */
@@ -66,6 +67,10 @@ export interface CalendarItem {
   feedId?: number | null
   done?: boolean
   repeat?: string | null
+  /** Hacienda: primer día en que se puede presentar */
+  windowStart?: string | null
+  /** Hacienda: lo que falta por marcar como presentado en ese plazo */
+  filing?: { year: number, period: string, models: string[] } | null
 }
 
 // ─── Festivos nacionales ───

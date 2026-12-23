@@ -44,7 +44,7 @@ const today = todayISO()
 // Gestor: modo consulta (ve la programación, no crea, genera, pausa ni elimina)
 const { readOnly } = useMe()
 
-const { data, status: fetchStatus, refresh } = useFetch<Row[]>('/api/recurrings', { key: 'recurrings', lazy: true })
+const { data, status: fetchStatus, error: loadError, refresh } = useFetch<Row[]>('/api/recurrings', { key: 'recurrings', lazy: true })
 const all = computed(() => data.value ?? [])
 const rows = computed(() => all.value.filter(r => r.kind === props.kind))
 const firstLoad = computed(() => fetchStatus.value === 'pending' && !data.value)
@@ -427,6 +427,8 @@ const IDEAS = computed(() => ALL_IDEAS.filter(i => i.kind === props.kind))
           <div class="skeleton" style="width: 90px; height: 12px" />
         </div>
       </div>
+
+      <UiLoadError v-else-if="loadError && !data" bare title="No hemos podido cargar lo programado" :error="loadError" @retry="refresh()" />
 
       <UiEmpty
         v-else-if="!rows.length"

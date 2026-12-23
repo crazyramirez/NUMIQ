@@ -23,7 +23,7 @@ const router = useRouter()
 const { open: openScan } = useScan()
 
 const { data: ai } = await useFetch<{ configured: boolean }>('/api/ai/status', { default: () => ({ configured: true }) })
-const { data: batches, refresh, pending } = await useFetch<Batch[]>('/api/imports', { default: () => [] })
+const { data: batches, refresh, pending, error: loadError } = await useFetch<Batch[]>('/api/imports', { default: () => [] })
 const { page, pages, items: shownBatches, size: pageSize, total: pageTotal } = usePaged(batches, [], 'pagina')
 
 // Lotes leyéndose: se refrescan solos
@@ -63,6 +63,9 @@ function batchName(files: DroppedFile[]) {
   return `${files.length} archivos`
 }
 
+let mounted = true
+onBeforeUnmount(() => (mounted = false))
+
 async function start(files: DroppedFile[]) {
   if (uploading.value) return
   uploading.value = true
@@ -87,7 +90,9 @@ async function start(files: DroppedFile[]) {
     }
     if (skipped.length) toast.info(`${skipped.length} archivo${skipped.length > 1 ? 's' : ''} sin importar`, skipped.slice(0, 3).map(s => `${s.name}: ${s.reason}`).join(' · '))
     await $fetch(`/api/imports/${id}/start`, { method: 'POST' })
-    await router.push(`/documentos/importacion/${id}`)
+    // Si mientras subía se ha ido a otra pantalla, no se le saca de ella
+    if (mounted) await router.push(`/documentos/importacion/${id}`)
+    else toast.push({ tone: 'success', title: 'Archivos subidos', body: 'La IA los está leyendo. Revísalos cuando quieras.', action: { label: 'Revisar', run: () => router.push(`/documentos/importacion/${id}`) } }, 10_000)
   }
   catch (err) {
     toast.error('No se pudo importar', errorMessage(err))
@@ -230,7 +235,8 @@ const TYPES = ['PDF', 'Fotos', 'Word', 'Excel', 'CSV', 'ZIP', 'Carpetas']
         <UiButton v-if="batches.length" variant="ghost" size="sm" icon="ph:arrows-clockwise" :loading="pending" @click="refresh()">Actualizar</UiButton>
       </div>
       <div class="card">
-        <UiEmpty v-if="!batches.length" compact icon="ph:tray" title="Aún no has importado nada" text="Tus importaciones aparecerán aquí para revisarlas cuando quieras." />
+        <UiLoadError v-if="loadError && !batches.length" bare compact title="No hemos podido cargar tus importaciones" :error="loadError" :loading="pending" @retry="refresh()" />
+        <UiEmpty v-else-if="!batches.length" compact icon="ph:tray" title="Aún no has importado nada" text="Tus importaciones aparecerán aquí para revisarlas cuando quieras." />
         <ul v-else class="batches">
           <li v-for="b in shownBatches" :key="b.id" v-ctx="() => batchCtx(b)" class="batch">
             <span class="b-ic" :class="b.source" aria-hidden="true"><Icon :name="SOURCE_ICON[b.source]" /></span>

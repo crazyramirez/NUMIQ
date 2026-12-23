@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 const schema = z.object({
-  ids: z.array(z.number().int().positive()).min(1).max(300),
+  ids: z.array(z.number().int().positive()).min(1).max(1000),
   decision: z.enum(['approve', 'reject']),
   reason: z.string().trim().max(300).nullish(),
 })

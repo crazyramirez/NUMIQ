@@ -22,9 +22,8 @@ watch(() => props.modelValue, (v) => {
 function onInput(e: Event) {
   const raw = (e.target as HTMLInputElement).value
   text.value = raw
-  const s = raw.replace(/\s/g, '').replace(',', '.')
-  if (s === '' || s === '-') emit('update:modelValue', null)
-  else if (!Number.isNaN(Number(s))) emit('update:modelValue', Number(s))
+  const n = parseDecimal(raw)
+  if (n !== undefined) emit('update:modelValue', n)
 }
 
 function onFocus(e: FocusEvent) {

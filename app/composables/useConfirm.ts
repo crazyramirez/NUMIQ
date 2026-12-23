@@ -16,6 +16,8 @@ export function useConfirm() {
 
   function confirm(opts: ConfirmOptions) {
     return new Promise<boolean>((resolve) => {
+      // Otra pregunta encima de la anterior: la que se tapa cuenta como «no» (si no, quien la hizo esperaría siempre)
+      state.value?.resolve(false)
       state.value = { ...opts, resolve }
     })
   }

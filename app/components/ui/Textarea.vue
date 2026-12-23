@@ -31,8 +31,8 @@ const value = computed({ get: () => model.value ?? '', set: v => (model.value = 
       <AiWrite v-model="value" :field="ai.field" :context="ai.context" :write-hint="ai.writeHint" :disabled="!!fieldAttrs.disabled" />
     </div>
     <label v-else-if="label" :for="id" class="label">{{ label }}</label>
-    <textarea :id="id" v-model="value" v-bind="fieldAttrs" class="control" :class="{ invalid: !!error }" />
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <p v-else-if="hint" class="hint">{{ hint }}</p>
+    <textarea :id="id" v-model="value" v-bind="fieldAttrs" class="control" :class="{ invalid: !!error }" :aria-invalid="!!error || undefined" :aria-describedby="error || hint ? `${id}-d` : undefined" />
+    <p v-if="error" :id="`${id}-d`" class="error-text" role="alert">{{ error }}</p>
+    <p v-else-if="hint" :id="`${id}-d`" class="hint">{{ hint }}</p>
   </div>
 </template>

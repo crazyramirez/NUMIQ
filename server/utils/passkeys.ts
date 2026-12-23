@@ -20,15 +20,23 @@ export function alignPasskeyOrigin(event: H3Event) {
 
 const CHALLENGE_TTL = 5 * 60_000
 
+/** Retos pendientes. Los abandonados (se pide uno al abrir la pantalla de entrada) se borran al caducar */
+const challenges = new Map<string, { challenge: string, at: number }>()
+
 /** Reto de un intento de registro o acceso: un solo uso y 5 minutos de vida */
 export async function storePasskeyChallenge(challenge: string, attemptId: string) {
-  await useStorage().setItem(`webauthn:${attemptId}`, { challenge, at: Date.now() })
+  const now = Date.now()
+  // El Map va por orden de llegada: los caducados están al principio
+  for (const [id, c] of challenges) {
+    if (now - c.at <= CHALLENGE_TTL && challenges.size < 20_000) break
+    challenges.delete(id)
+  }
+  challenges.set(attemptId, { challenge, at: now })
 }
 
 export async function takePasskeyChallenge(attemptId: string) {
-  const key = `webauthn:${attemptId}`
-  const item = await useStorage().getItem<{ challenge: string, at: number }>(key)
-  await useStorage().removeItem(key)
+  const item = challenges.get(attemptId)
+  challenges.delete(attemptId)
   if (!item || Date.now() - item.at > CHALLENGE_TTL) throw createError({ statusCode: 400, statusMessage: 'El intento ha caducado: vuelve a probar' })
   return item.challenge
 }

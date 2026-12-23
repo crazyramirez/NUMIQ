@@ -28,7 +28,7 @@ const { confirm } = useConfirm()
 // Gestor: modo consulta (ve el catálogo y cada ficha; no crea, cambia, mueve ni borra)
 const { readOnly } = useMe()
 
-const { data, status, refresh } = useFetch<Item[]>('/api/items', { key: 'items', lazy: true })
+const { data, status, error: loadError, refresh } = useFetch<Item[]>('/api/items', { key: 'items', lazy: true })
 const items = computed(() => data.value ?? [])
 
 // ─── Categorías ───
@@ -366,6 +366,8 @@ const bulkActions = computed<BulkAction[]>(() => [
           <div class="skeleton" style="width: 80px; height: 12px" />
         </div>
       </div>
+
+      <UiLoadError v-else-if="loadError && !data" bare title="No hemos podido cargar el catálogo" :error="loadError" @retry="refresh()" />
 
       <UiEmpty
         v-else-if="!items.length"

@@ -29,7 +29,8 @@ export const recurringInputSchema = z.object({
   irpfRate: z.number().min(0).max(100).default(0),
   // Factura
   seriesId: z.number().int().positive().nullish().transform(v => v ?? null),
-  lines: z.array(salesLineSchema).max(100).default([]),
+  // Diferido: sales.ts y este archivo se usan entre sí y al compilar puede cargarse antes este
+  lines: z.array(z.lazy(() => salesLineSchema)).max(100).default([]),
   paymentMethod: z.enum(['transfer', 'card', 'cash', 'direct_debit', 'bizum', 'other']).default('transfer'),
   dueDays: z.number().int().min(0).max(365).nullish().transform(v => v ?? null),
   notes: optionalText(5000),
@@ -119,13 +120,16 @@ export async function assertTemplateRefs(companyId: number, r: RecurringInput) {
     if (!c) throw createError({ statusCode: 400, statusMessage: r.kind === 'invoice' ? 'Cliente no encontrado' : 'Proveedor no encontrado', data: { field: 'contactId' } })
   }
   if (r.seriesId) {
-    const [s] = await db.select({ id: tables.series.id }).from(tables.series).where(and(eq(tables.series.id, r.seriesId), eq(tables.series.companyId, companyId)))
+    const [s] = await db.select({ id: tables.series.id }).from(tables.series).where(and(eq(tables.series.id, r.seriesId), eq(tables.series.companyId, companyId), eq(tables.series.kind, 'invoice')))
     if (!s) throw createError({ statusCode: 400, statusMessage: 'Serie no encontrada', data: { field: 'seriesId' } })
   }
   if (r.categoryId) {
     const [c] = await db.select({ id: tables.categories.id }).from(tables.categories).where(and(eq(tables.categories.id, r.categoryId), eq(tables.categories.companyId, companyId)))
     if (!c) throw createError({ statusCode: 400, statusMessage: 'Categoría no encontrada', data: { field: 'categoryId' } })
   }
+  // Un artículo borrado (o que no es de la empresa) deja la línea con su texto, sin enlace
+  const items = await ownItemIds(companyId, r.lines ?? [])
+  for (const l of r.lines ?? []) if (l.itemId && !items.has(l.itemId)) l.itemId = null
 }
 
 export async function getRecurring(companyId: number, id: number) {
@@ -168,14 +172,17 @@ export function recurringInputOf(rec: Recurring): z.input<typeof recurringInputS
 
 /**
  * Cambia la plantilla o la programación. Si cambia la próxima fecha o la frecuencia, la serie se
- * re-ancla en la nueva fecha (su día del mes manda a partir de ahí).
+ * re-ancla en la nueva fecha (su día del mes manda a partir de ahí). Un gasto fijo que cambia un miembro
+ * pasa a su nombre: lo que genere espera el visto bueno igual que si lo registrara a mano.
  */
-export async function updateRecurring(companyId: number, rec: Recurring, input: RecurringInput) {
+export async function updateRecurring(companyId: number, rec: Recurring, input: RecurringInput, userId: number) {
   if (input.kind !== rec.kind) throw createError({ statusCode: 400, statusMessage: 'No se puede cambiar de factura a gasto: crea otro recurrente' })
   await assertTemplateRefs(companyId, input)
   const reschedule = input.nextDate !== rec.nextDate || input.frequency !== rec.frequency || input.interval !== rec.interval
   const finished = !!input.endDate && input.nextDate > input.endDate
+  const takeOver = rec.kind === 'expense' && await needsApproval(companyId, userId)
   await useDb().update(tables.recurrings).set({
+    ...(takeOver ? { createdBy: userId } : {}),
     name: input.name,
     frequency: input.frequency,
     interval: input.interval,
@@ -195,7 +202,7 @@ export async function setRecurringActive(rec: Recurring, active: boolean) {
   if (active && recurringStatus(rec) === 'finished') throw createError({ statusCode: 409, statusMessage: 'Esta serie ya terminó: cambia la fecha final para seguir' })
   let nextDate = rec.nextDate
   if (active) {
-    const today = toISODate(new Date())
+    const today = madridToday()
     const start = rec.startDate ?? rec.nextDate
     while (nextDate < today) nextDate = nextOccurrence(start, rec.frequency, rec.interval, nextDate)
     if (rec.endDate && nextDate > rec.endDate) throw createError({ statusCode: 409, statusMessage: 'No quedan fechas antes de la fecha final' })
@@ -248,21 +255,28 @@ async function generateInvoice(rec: Recurring, company: Company, issueDate: stri
     lines: t.lines ?? [],
   })
   const id = await saveSalesDraft(company.id, userId, input)
-  await db.update(tables.salesDocuments).set({ recurringId: rec.id }).where(eq(tables.salesDocuments.id, id))
-  if (!rec.autoIssue) return { type: 'sales', id, number: null, warning: null }
-
-  let number: string
+  // Desde aquí la factura existe: un fallo se avisa, pero no se repite el periodo (saldría dos veces)
+  let number: string | null = null
   try {
+    await db.update(tables.salesDocuments).set({ recurringId: rec.id }).where(eq(tables.salesDocuments.id, id))
+    if (!rec.autoIssue) return { type: 'sales', id, number: null, warning: null }
     number = await issueSalesDocument(company.id, id)
+    return await sendGenerated(rec, company, contact, { id, number, userId, site })
   }
   catch (err) {
-    return { type: 'sales', id, number: null, warning: `Se creó el borrador, pero no se pudo emitir: ${messageOf(err)}` }
+    return { type: 'sales', id, number, warning: `${number ? 'Emitida, pero no se pudo enviar' : 'Se creó el borrador, pero no se pudo emitir'}: ${messageOf(err)}` }
   }
+}
+
+/** Envía al cliente la factura recién emitida, si el recurrente lo pide */
+async function sendGenerated(rec: Recurring, company: Company, contact: typeof tables.contacts.$inferSelect, doc: { id: number, number: string, userId: number, site: string }): Promise<Generated> {
+  const db = useDb()
+  const { id, number, userId, site } = doc
   if (!rec.autoSend) return { type: 'sales', id, number, warning: null }
   if (!mailEnabled()) return { type: 'sales', id, number, warning: 'Emitida, pero no se envió: el correo no está configurado' }
   if (!contact.email) return { type: 'sales', id, number, warning: 'Emitida, pero no se envió: el cliente no tiene email' }
 
-  const [doc] = await db.select({ total: tables.salesDocuments.total, dueDate: tables.salesDocuments.dueDate }).from(tables.salesDocuments).where(eq(tables.salesDocuments.id, id))
+  const [saved] = await db.select({ total: tables.salesDocuments.total, dueDate: tables.salesDocuments.dueDate }).from(tables.salesDocuments).where(eq(tables.salesDocuments.id, id))
   const brand = company.tradeName || company.legalName
   const firstName = contact.kind === 'person' ? contact.name.split(' ')[0] ?? '' : ''
   const design = await getCompanyDesign(company)
@@ -273,25 +287,20 @@ async function generateInvoice(rec: Recurring, company: Company, issueDate: stri
     brand,
     firstName,
     client: contact.name || '',
-    amount: eurText(doc?.total ?? 0),
-    pending: eurText(doc?.total ?? 0),
-    due: doc?.dueDate ? longDate(doc.dueDate) : '',
+    amount: eurText(saved?.total ?? 0),
+    pending: eurText(saved?.total ?? 0),
+    due: saved?.dueDate ? longDate(saved.dueDate) : '',
   })
 
-  try {
-    await sendSalesEmail(company, userId || null, id, {
-      to: [contact.email],
-      cc: [],
-      subject,
-      message,
-      kind: 'document',
-      attachPdf: true,
-      attachmentIds: [],
-    }, site)
-  }
-  catch (err) {
-    return { type: 'sales', id, number, warning: `Emitida, pero no se pudo enviar: ${messageOf(err)}` }
-  }
+  await sendSalesEmail(company, userId || null, id, {
+    to: [contact.email],
+    cc: [],
+    subject,
+    message,
+    kind: 'document',
+    attachPdf: true,
+    attachmentIds: [],
+  }, site)
   return { type: 'sales', id, number, warning: null }
 }
 
@@ -318,16 +327,28 @@ async function generateExpense(rec: Recurring, company: Company, date: string, u
     // Ya registrado este periodo (escaneado, importado o desde el banco): se enlaza en vez de duplicarlo
     const duplicate = (err as { data?: { duplicate?: { type: string, id: number } } }).data?.duplicate
     if (duplicate?.type !== 'expense' || !duplicate.id) throw err
-    await useDb().update(tables.expenses).set({ recurringId: rec.id })
-      .where(and(eq(tables.expenses.id, duplicate.id), eq(tables.expenses.companyId, company.id), isNull(tables.expenses.recurringId)))
-    return { type: 'expense', id: duplicate.id, number: null, warning: 'Este periodo ya estaba registrado: se ha enlazado sin duplicarlo' }
+    const e = tables.expenses
+    const [found] = await useDb().select({ recurringId: e.recurringId, issueDate: e.issueDate }).from(e)
+      .where(and(eq(e.id, duplicate.id), eq(e.companyId, company.id)))
+    if (found && (found.recurringId == null || (found.recurringId === rec.id && found.issueDate === date))) {
+      await useDb().update(e).set({ recurringId: rec.id })
+        .where(and(eq(e.id, duplicate.id), eq(e.companyId, company.id), isNull(e.recurringId)))
+      return { type: 'expense', id: duplicate.id, number: null, warning: 'Este periodo ya estaba registrado: se ha enlazado sin duplicarlo' }
+    }
+    // Es de otro gasto fijo parecido o de otro periodo de este: no es el mismo gasto
+    id = await saveExpense(company.id, userId, input, undefined, { checkDuplicates: false })
   }
-  // Modo revisión: queda marcado en Gastos para confirmarlo
-  await useDb().update(tables.expenses).set({
-    recurringId: rec.id,
-    reviewed: rec.autoIssue,
-    reviewNotes: rec.autoIssue ? null : [`Creado por el gasto fijo «${rec.name}»: confirma el importe de este periodo`],
-  }).where(eq(tables.expenses.id, id))
+  // Modo revisión: queda marcado en Gastos para confirmarlo. El gasto ya existe: si falla, se avisa sin repetirlo
+  try {
+    await useDb().update(tables.expenses).set({
+      recurringId: rec.id,
+      reviewed: rec.autoIssue,
+      reviewNotes: rec.autoIssue ? null : [`Creado por el gasto fijo «${rec.name}»: confirma el importe de este periodo`],
+    }).where(eq(tables.expenses.id, id))
+  }
+  catch (err) {
+    return { type: 'expense', id, number: null, warning: `Gasto creado, pero sin enlazar con su gasto fijo: ${messageOf(err)}` }
+  }
   return { type: 'expense', id, number: null, warning: null }
 }
 
@@ -353,13 +374,11 @@ export async function runOccurrence(rec: Recurring, company: Company, opts: { is
 
   const userId = opts.userId || await actorFor(rec)
   const site = opts.site ?? useRuntimeConfig().siteUrl ?? ''
+  let result: Generated
   try {
-    const result = rec.kind === 'invoice'
+    result = rec.kind === 'invoice'
       ? await generateInvoice(rec, company, opts.issueDate, opts.issueDate !== occurrence ? occurrence : null, userId, site)
       : await generateExpense(rec, company, opts.issueDate, userId)
-    await db.update(tables.recurrings).set({ lastError: result.warning }).where(eq(tables.recurrings.id, rec.id))
-    await log(rec, opts.userId ?? null, result.warning ? 'recurring.warning' : 'recurring.run', { occurrence, type: result.type, id: result.id, number: result.number, warning: result.warning })
-    return result
   }
   catch (err) {
     const message = messageOf(err).slice(0, 500)
@@ -371,6 +390,11 @@ export async function runOccurrence(rec: Recurring, company: Company, opts: { is
     if (rec.lastError !== message) await log(rec, opts.userId ?? null, 'recurring.error', { occurrence, message })
     throw createError({ statusCode: (err as { statusCode?: number }).statusCode ?? 500, statusMessage: message })
   }
+  // Fuera del intento: con el documento ya creado, un fallo al anotarlo no devuelve la fecha
+  await db.update(tables.recurrings).set({ lastError: result.warning?.slice(0, 500) ?? null }).where(eq(tables.recurrings.id, rec.id))
+    .catch(err => console.error('[recurring]', rec.id, err))
+  await log(rec, opts.userId ?? null, result.warning ? 'recurring.warning' : 'recurring.run', { occurrence, type: result.type, id: result.id, number: result.number, warning: result.warning })
+  return result
 }
 
 /**
@@ -378,7 +402,7 @@ export async function runOccurrence(rec: Recurring, company: Company, opts: { is
  * ahí); si está pausada o terminada, genera un documento suelto sin tocar la programación.
  */
 export async function runNow(rec: Recurring, company: Company, userId: number, site: string): Promise<Generated> {
-  const today = toISODate(new Date())
+  const today = madridToday()
   if (rec.active) {
     const r = await runOccurrence(rec, company, { issueDate: today, userId, site })
     if (!r) throw createError({ statusCode: 409, statusMessage: 'Se acaba de generar en otro proceso: recarga la página' })
@@ -412,7 +436,7 @@ const CATCH_UP = 12
  */
 export async function runDueRecurrings() {
   const db = useDb()
-  const today = toISODate(new Date())
+  const today = madridToday()
   const due = await db.select().from(tables.recurrings)
     .where(and(eq(tables.recurrings.active, true), lte(tables.recurrings.nextDate, today)))
     .orderBy(asc(tables.recurrings.nextDate))

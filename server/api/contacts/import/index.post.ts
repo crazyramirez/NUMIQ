@@ -1,6 +1,7 @@
 /** Empieza a leer un listado de clientes o proveedores (archivos o texto pegado); devuelve el id para seguirlo */
 export default defineEventHandler(async (event) => {
   const { company } = await requireCompany(event)
+  limitAi()
   const parts = (await readMultipartFormData(event)) ?? []
   const field = (name: string) => parts.find(p => p.name === name)?.data.toString('utf8').trim() || null
   const role = field('role')

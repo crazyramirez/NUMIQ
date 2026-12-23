@@ -19,6 +19,7 @@ export default defineEventHandler(async (event) => {
 
   let newId = 0
   await db.transaction(async (tx) => {
+    await assertPrefixFree(tx, company.id, input)
     if (input.isDefault) {
       await tx.update(tables.series)
         .set({ isDefault: false })

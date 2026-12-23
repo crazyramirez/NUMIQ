@@ -77,13 +77,16 @@ watch(query, (q) => {
   search(q.trim())
 })
 
+let lastFocus: HTMLElement | null = null
 watch(open, (v) => {
   if (v) {
+    lastFocus = document.activeElement as HTMLElement
     query.value = ''
     results.value = []
     active.value = 0
     nextTick(() => input.value?.focus())
   }
+  else lastFocus?.focus?.()
 })
 
 function go(e: Entry | undefined) {
@@ -107,6 +110,9 @@ function onKey(e: KeyboardEvent) {
     go(entries.value[active.value])
   }
   else if (e.key === 'Escape') {
+    // Cierra solo la paleta, no lo que haya debajo
+    e.preventDefault()
+    e.stopPropagation()
     open.value = false
   }
   nextTick(() => list.value?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }))
@@ -117,6 +123,8 @@ const typing = (el: EventTarget | null) => el instanceof HTMLElement && (el.isCo
 useEventListener('keydown', (e: KeyboardEvent) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
+    // Encima de una ventana abierta no: ir a otra pantalla cerraría lo que se está haciendo en ella
+    if (!open.value && document.querySelector('[role="dialog"][aria-modal="true"]')) return
     open.value = !open.value
     return
   }

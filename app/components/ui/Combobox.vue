@@ -1,7 +1,7 @@
 <script setup lang="ts" generic="T extends number | string | null | undefined">
 import { onClickOutside } from '@vueuse/core'
 
-/** Selector con búsqueda (clientes, proveedores, conceptos…). Teclado: ↑ ↓ Enter Esc. */
+/** Selector con búsqueda (clientes, proveedores, conceptos…). Teclado: ↑ ↓ Enter Esc Tab. */
 export interface ComboOption {
   value: number | string
   label: string
@@ -34,13 +34,24 @@ const active = ref(0)
 const selected = computed(() => props.options.find(o => o.value === model.value) ?? null)
 
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-const filtered = computed(() => {
+const matches = computed(() => {
   const q = norm(query.value.trim())
-  const list = q ? props.options.filter(o => norm(`${o.label} ${o.sub ?? ''}`).includes(q)) : props.options
-  return list.slice(0, 50)
+  return q ? props.options.filter(o => norm(`${o.label} ${o.sub ?? ''}`).includes(q)) : props.options
+})
+const MAX_SHOWN = 50
+const filtered = computed(() => matches.value.slice(0, MAX_SHOWN))
+const hidden = computed(() => matches.value.length - filtered.value.length)
+
+watch(filtered, () => {
+  active.value = 0
+  revealActive()
 })
 
-watch(filtered, () => (active.value = 0))
+// Con el teclado, la opción activa siempre a la vista
+function revealActive() {
+  nextTick(() => list.value?.querySelector('.opt.active')?.scrollIntoView({ block: 'nearest' }))
+}
+const activeId = computed(() => (active.value < filtered.value.length || props.createLabel ? `${id}-o${active.value}` : undefined))
 
 function openList() {
   open.value = true
@@ -50,7 +61,13 @@ function openList() {
 
 function choose(o: ComboOption) {
   model.value = o.value as T
+  close()
+}
+
+/** Cierra la lista y deja el foco en el campo, para seguir con el teclado */
+function close() {
   open.value = false
+  nextTick(() => control.value?.focus())
 }
 
 function create() {
@@ -63,10 +80,12 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'ArrowDown') {
     e.preventDefault()
     active.value = (active.value + 1) % Math.max(max, 1)
+    revealActive()
   }
   else if (e.key === 'ArrowUp') {
     e.preventDefault()
     active.value = (active.value - 1 + max) % Math.max(max, 1)
+    revealActive()
   }
   else if (e.key === 'Enter') {
     e.preventDefault()
@@ -77,9 +96,10 @@ function onKey(e: KeyboardEvent) {
   else if (e.key === 'Escape') {
     // Cierra la lista, no el modal en el que esté
     e.preventDefault()
-    open.value = false
-    nextTick(() => control.value?.focus())
+    close()
   }
+  // Sin preventDefault: con el foco de vuelta en el campo, el navegador pasa al siguiente
+  else if (e.key === 'Tab') close()
 }
 
 // La lista vive en <body> (Teleport) pegada al campo: un clic en ella no cuenta como "fuera"
@@ -100,6 +120,9 @@ const { style: listStyle } = useFloating(control, list, open, { gap: 4 })
       class="control trigger"
       :class="{ invalid: !!error, empty: !selected }"
       aria-haspopup="listbox"
+      aria-expanded="false"
+      :aria-invalid="!!error || undefined"
+      :aria-describedby="error ? `${id}-d` : undefined"
       @click="openList"
     >
       <UiAvatar v-if="avatars && selected" :name="selected.label" :size="22" :src="selected.image" contain />
@@ -109,7 +132,7 @@ const { style: listStyle } = useFloating(control, list, open, { gap: 4 })
     </button>
     <div v-else ref="control" class="control search">
       <Icon name="ph:magnifying-glass" class="caret" aria-hidden="true" />
-      <input :id="id" ref="input" v-model="query" :placeholder="placeholder" role="combobox" aria-expanded="true" :aria-controls="`${id}-l`" autocomplete="off" @keydown="onKey">
+      <input :id="id" ref="input" v-model="query" :placeholder="placeholder" role="combobox" aria-expanded="true" aria-autocomplete="list" :aria-controls="`${id}-l`" :aria-activedescendant="activeId" :aria-describedby="error ? `${id}-d` : undefined" autocomplete="off" @keydown="onKey">
       <UiClear />
     </div>
     <Teleport to="body">
@@ -117,6 +140,7 @@ const { style: listStyle } = useFloating(control, list, open, { gap: 4 })
         <ul v-if="open" :id="`${id}-l`" ref="list" class="list" :style="listStyle" role="listbox">
           <li
             v-for="(o, i) in filtered"
+            :id="`${id}-o${i}`"
             :key="o.value"
             role="option"
             :aria-selected="o.value === model"
@@ -132,9 +156,11 @@ const { style: listStyle } = useFloating(control, list, open, { gap: 4 })
             </span>
             <Icon v-if="o.value === model" name="ph:check" class="check" aria-hidden="true" />
           </li>
-          <li v-if="!filtered.length && !createLabel" class="none">Sin resultados</li>
+          <li v-if="!filtered.length && !createLabel" role="presentation" class="none">Sin resultados</li>
+          <li v-if="hidden" role="presentation" class="none">Escribe para ver {{ hidden }} más</li>
           <li
             v-if="createLabel"
+            :id="`${id}-o${filtered.length}`"
             role="option"
             :aria-selected="false"
             class="opt create"
@@ -148,7 +174,7 @@ const { style: listStyle } = useFloating(control, list, open, { gap: 4 })
         </ul>
       </Transition>
     </Teleport>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error" :id="`${id}-d`" class="error-text" role="alert">{{ error }}</p>
   </div>
 </template>
 

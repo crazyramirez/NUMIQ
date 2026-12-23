@@ -59,7 +59,7 @@ async function downloadClone() {
   busyClone.value = true
   try {
     const res = await $fetch.raw<Blob>('/api/backup/clone', { responseType: 'blob' })
-    saveDownload(res, `numiq-clon-completo-${new Date().toISOString().slice(0, 10)}.zip`)
+    saveDownload(res, `numiq-clon-completo-${todayISO()}.zip`)
     toast.success('Clon completo generado', `${fileSize(res._data!.size)} · Base de datos SQL completa y archivos listos para migrar`)
   }
   catch (err) {
@@ -75,6 +75,16 @@ function onFileSelect(e: Event) {
   if (target.files && target.files[0]) {
     restoreFile.value = target.files[0]
   }
+}
+
+function onFileDrop(e: DragEvent) {
+  const file = e.dataTransfer?.files?.[0]
+  if (!file) return
+  if (!/\.zip$/i.test(file.name)) {
+    toast.error('Ese archivo no es una copia', 'Suelta el .zip que descargaste al exportar.')
+    return
+  }
+  restoreFile.value = file
 }
 
 async function executeRestore() {
@@ -95,18 +105,16 @@ async function executeRestore() {
     const fd = new FormData()
     fd.append('file', restoreFile.value)
 
-    const res = await $fetch<{ ok: boolean, tablesRestored: number, filesRestored: number }>('/api/backup/restore', {
+    const res = await $fetch<{ ok: boolean, tablesRestored: number, filesRestored: number, filesFailed: number, signedOut: boolean }>('/api/backup/restore', {
       method: 'POST',
       body: fd,
     })
 
-    toast.success('Clon restaurado con éxito', `${res.tablesRestored} tablas restauradas y ${res.filesRestored} archivos físicos actualizados.`)
+    if (res.filesFailed) toast.error('Datos restaurados, pero faltan archivos', `${res.filesFailed} archivos no se pudieron escribir en el servidor: revisa el espacio en disco y los permisos.`)
+    else toast.success('Clon restaurado con éxito', `${res.tablesRestored} tablas y ${res.filesRestored} archivos.${res.signedOut ? ' Entra con una cuenta de la copia.' : ''}`)
     restoreFile.value = null
     if (fileInput.value) fileInput.value.value = ''
-    refresh()
-    setTimeout(() => {
-      window.location.reload()
-    }, 1500)
+    setTimeout(() => window.location.reload(), res.filesFailed ? 6000 : 1500)
   }
   catch (err) {
     toast.error('Error al restaurar el clon', errorMessage(err))
@@ -198,7 +206,7 @@ async function executeRestore() {
               </div>
             </div>
 
-            <div class="drop-zone" @click="fileInput?.click()">
+            <label class="drop-zone" @dragover.prevent @drop.prevent="onFileDrop">
               <input
                 ref="fileInput"
                 type="file"
@@ -206,7 +214,7 @@ async function executeRestore() {
                 class="sr-only"
                 @change="onFileSelect"
               >
-              <Icon :name="restoreFile ? 'ph:file-zip-fill' : 'ph:cloud-arrow-up'" class="drop-icon" :class="{ 'has-file': restoreFile }" />
+              <Icon :name="restoreFile ? 'ph:file-zip-fill' : 'ph:cloud-arrow-up'" class="drop-icon" :class="{ 'has-file': restoreFile }" aria-hidden="true" />
               <div v-if="restoreFile" class="drop-file-info">
                 <span class="font-bold text-sm">{{ restoreFile.name }}</span>
                 <span class="text-xs text-3 num">{{ fileSize(restoreFile.size) }}</span>
@@ -215,7 +223,7 @@ async function executeRestore() {
                 <span class="font-medium text-sm">Selecciona o arrastra el archivo de clonación</span>
                 <span class="text-xs text-3">Archivo .zip con database.sql y uploads</span>
               </div>
-            </div>
+            </label>
 
             <div class="ac-footer">
               <UiButton
@@ -450,6 +458,11 @@ async function executeRestore() {
   transition: border-color var(--t-fast), background var(--t-fast);
 }
 
+.drop-zone:focus-within {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
 .drop-zone:hover {
   border-color: var(--brand);
   background: var(--surface-hover);
@@ -510,7 +523,7 @@ async function executeRestore() {
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
-  color: var(--brand);
+  color: var(--brand-text);
   letter-spacing: 0.5px;
 }
 

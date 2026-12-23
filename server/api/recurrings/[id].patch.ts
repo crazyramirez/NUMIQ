@@ -6,7 +6,7 @@ export default defineEventHandler(async (event) => {
   const { company, user } = await requireCompany(event)
   const rec = await getRecurring(company.id, idParam(event))
   const input = await readInput(event, recurringInputSchema)
-  await updateRecurring(company.id, rec, input)
+  await updateRecurring(company.id, rec, input, user.id)
   await audit(event, { companyId: company.id, userId: user.id, action: 'recurring.update', entity: 'recurring', entityId: rec.id })
   return { ok: true }
 })

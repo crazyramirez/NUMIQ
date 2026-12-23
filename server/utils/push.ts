@@ -53,7 +53,12 @@ export async function sendPush(userIds: number[], payload: PushPayload) {
   let sent = 0
   await Promise.all(subs.map(async (s) => {
     try {
-      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(payload), { TTL: 60 * 60 * 24 })
+      // Suscripciones guardadas antes de comprobar la dirección: no se llama a ninguna otra
+      if (!isPushEndpoint(s.endpoint)) {
+        await db.delete(tables.pushSubscriptions).where(eq(tables.pushSubscriptions.id, s.id))
+        return
+      }
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(payload), { TTL: 60 * 60 * 24, timeout: 15_000 })
       sent++
       await db.update(tables.pushSubscriptions).set({ lastSentAt: new Date() }).where(eq(tables.pushSubscriptions.id, s.id))
     }

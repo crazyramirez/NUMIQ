@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { H3Event } from 'h3'
 import { and, eq, isNull } from 'drizzle-orm'
+import { z } from 'zod'
 
 /**
  * Cuenta de usuario: enlaces de un solo uso (restablecer contraseña, verificar email, invitaciones)
@@ -35,34 +36,69 @@ export async function consumeUserToken(token: string, kind: 'reset' | 'verify') 
   const db = useDb()
   const t = tables.userTokens
   const [row] = await db.select().from(t).where(and(eq(t.tokenHash, hashToken(token)), eq(t.kind, kind)))
-  if (!row || row.usedAt || row.expiresAt < new Date()) {
-    throw createError({ statusCode: 400, statusMessage: 'El enlace no es válido o ha caducado: pide uno nuevo' })
-  }
-  await db.update(t).set({ usedAt: new Date() }).where(eq(t.id, row.id))
+  // Se gasta en la misma orden que lo comprueba: dos peticiones a la vez no pueden usar el mismo enlace
+  const spent = row && !row.usedAt && row.expiresAt >= new Date()
+    ? (await db.update(t).set({ usedAt: new Date() }).where(and(eq(t.id, row.id), isNull(t.usedAt))))[0].affectedRows
+    : 0
+  if (!row || !spent) throw createError({ statusCode: 400, statusMessage: 'El enlace no es válido o ha caducado: pide uno nuevo' })
   return row.userId
 }
 
+/** Las que primero se prueban en un ataque. La longitud mínima deja pasar «12345678» */
+const COMMON = new Set(['12345678', '123456789', '1234567890', '87654321', '11111111', '00000000', 'password', 'password1', 'password123', 'contraseña', 'contrasena', 'contraseña1', 'contrasena1', 'qwertyui', 'qwerty123', 'qwertyuiop', '1q2w3e4r', '1q2w3e4r5t', 'asdfghjk', 'abcd1234', 'abc12345', 'iloveyou', 'tequiero', 'teamomucho', 'barcelona', 'realmadrid', 'madrid123', 'españa123', 'espana123', 'administrador', 'admin123', 'admin1234', 'bienvenido', 'numiq123', 'numiq1234', 'numiqnumiq'])
+
+/** Contraseña nueva: 8 caracteres o más y que no sea de las que se adivinan al primer intento */
+export const newPasswordField = (short = 'La contraseña necesita al menos 8 caracteres') => z.string().min(8, short).max(200)
+  .refine(p => !COMMON.has(p.toLowerCase()) && !/^(.)\1+$/.test(p), 'Esa contraseña es de las más usadas: elige otra más difícil de adivinar')
+
+let decoy: Promise<string> | null = null
+
+/** Contraseña que no abre ninguna cuenta, para tardar lo mismo cuando el email no existe */
+export const decoyHash = () => (decoy ??= hashPassword(randomBytes(24).toString('hex')))
+
+/** Aviso de seguridad: la contraseña ha cambiado. Si falla el correo, el cambio ya está hecho */
+export async function sendPasswordChangedEmail(event: H3Event, user: { email: string, name: string }) {
+  if (!mailEnabled() || isDesktop()) return
+  await sendAccountEmail(user.email, {
+    subject: 'Has cambiado tu contraseña · NUMIQ',
+    title: `Hola, ${user.name.split(' ')[0]}`,
+    lines: ['La contraseña de tu cuenta de NUMIQ acaba de cambiar y se ha cerrado la sesión en tus demás dispositivos.', 'Si no has sido tú, elige otra ahora mismo con el botón.'],
+    action: { label: 'No he sido yo', url: `${siteUrl(event)}/recuperar` },
+    footer: 'Si has sido tú, no tienes que hacer nada.',
+  }).catch(err => console.error('[auth] aviso de contraseña cambiada', err))
+}
+
 // Límite de intentos en memoria (por proceso): suficiente para frenar fuerza bruta y abusos de envío
-const hits = new Map<string, number[]>()
+interface Hits { times: number[], until: number }
+const hits = new Map<string, Hits>()
+/** Los fallos anotados sin ventana (recordAttempt) se recuerdan al menos este tiempo */
+const KEEP_MS = 60 * 60_000
+
+function recent(key: string, windowMs: number) {
+  const now = Date.now()
+  return (hits.get(key)?.times ?? []).filter(t => now - t < windowMs)
+}
+
+function remember(key: string, times: number[], keepMs: number) {
+  const now = Date.now()
+  hits.set(key, { times, until: Math.max(hits.get(key)?.until ?? 0, now + keepMs) })
+  if (hits.size > 5000 && hits.size % 500 === 0) for (const [k, v] of hits) if (v.until < now) hits.delete(k)
+}
 
 export function rateLimit(key: string, max: number, windowMs: number, message = 'Demasiados intentos: espera unos minutos') {
-  const now = Date.now()
-  const list = (hits.get(key) ?? []).filter(t => now - t < windowMs)
+  const list = recent(key, windowMs)
   if (list.length >= max) throw createError({ statusCode: 429, statusMessage: message })
-  list.push(now)
-  hits.set(key, list)
-  if (hits.size > 5000) for (const [k, v] of hits) if (!v.some(t => now - t < windowMs)) hits.delete(k)
+  remember(key, [...list, Date.now()], windowMs)
 }
 
 /** ¿Se ha alcanzado el límite? (sin contar este intento) */
 export function isRateLimited(key: string, max: number, windowMs: number) {
-  const now = Date.now()
-  return (hits.get(key) ?? []).filter(t => now - t < windowMs).length >= max
+  return recent(key, windowMs).length >= max
 }
 
 /** Anota un intento fallido */
 export function recordAttempt(key: string) {
-  hits.set(key, [...(hits.get(key) ?? []), Date.now()])
+  remember(key, [...recent(key, KEEP_MS), Date.now()], KEEP_MS)
 }
 
 export function clearRateLimit(key: string) {

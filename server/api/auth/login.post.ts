@@ -10,13 +10,15 @@ export default defineEventHandler(async (event) => {
   const body = await readInput(event, schema)
   // Fuerza bruta: 8 fallos por cuenta y 30 por IP cada 15 minutos
   const byEmail = `login:${body.email}`
-  const byIp = `login-ip:${getRequestIP(event, { xForwardedFor: true }) ?? 'ip'}`
+  const byIp = `login-ip:${ipKey(event)}`
   if (isRateLimited(byEmail, 8, 15 * 60_000) || isRateLimited(byIp, 30, 15 * 60_000)) {
     throw createError({ statusCode: 429, statusMessage: 'Demasiados intentos fallidos: espera 15 minutos o restablece tu contraseña' })
   }
   const db = useDb()
   const [user] = await db.select().from(tables.users).where(eq(tables.users.email, body.email))
-  if (!user?.passwordHash || !(await verifyPassword(user.passwordHash, body.password))) {
+  // Sin cuenta también se comprueba una contraseña: el tiempo de respuesta no dice qué emails están registrados
+  const ok = await verifyPassword(user?.passwordHash ?? await decoyHash(), body.password)
+  if (!user?.passwordHash || !ok) {
     recordAttempt(byEmail)
     recordAttempt(byIp)
     throw createError({ statusCode: 401, statusMessage: 'Email o contraseña incorrectos' })

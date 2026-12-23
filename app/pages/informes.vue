@@ -299,6 +299,10 @@ const hasActivity = computed(() => !!data.value && (data.value.pnl.income !== 0 
             </span>
             <strong class="num">{{ eur(Math.abs(data.vat.totals.result)) }}</strong>
           </div>
+          <p v-if="data.vat.totals.reverseCharge" class="note">
+            <Icon name="ph:info" aria-hidden="true" />
+            Incluye {{ eur(data.vat.totals.reverseCharge) }} de IVA que declaras tú por compras con inversión del sujeto pasivo.
+          </p>
           <p v-if="data.vat.totals.nonDeductible > 0" class="note">
             <Icon name="ph:info" aria-hidden="true" />
             {{ eur(data.vat.totals.nonDeductible) }} de IVA soportado no es deducible (vehículo, uso mixto…).

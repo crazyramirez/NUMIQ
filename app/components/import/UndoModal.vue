@@ -84,7 +84,7 @@ async function run() {
 </script>
 
 <template>
-  <UiModal v-model="open" size="sm" :persistent="deleting">
+  <UiModal v-model="open" size="sm" label="Eliminar la importación" :persistent="deleting">
     <div class="undo">
       <div class="ic" aria-hidden="true"><Icon name="ph:trash-fill" /></div>
       <h2>¿Eliminar esta importación?</h2>

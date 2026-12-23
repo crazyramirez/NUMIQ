@@ -57,6 +57,7 @@ const TOOL_NAMES: Record<string, string> = {
   operar_facturas: 'Facturas',
   operar_gastos: 'Gastos',
   operar_banco: 'Banco',
+  operar_impuestos: 'Impuestos',
   operar_contactos: 'Contactos',
   operar_productos: 'Productos',
   crear_contacto: 'Contacto creado',
@@ -75,6 +76,7 @@ const SUGGESTIONS = [
 
 // ─── Conversaciones ───
 
+let opening = 0
 async function open(id: number | null) {
   historyOpen.value = false
   cancelVoice()
@@ -82,20 +84,24 @@ async function open(id: number | null) {
   conversationId.value = id
   messages.value = []
   router.replace({ query: id ? { c: String(id) } : {} })
+  const mine = ++opening
+  loadingConv.value = !!id
   if (!id) return
-  loadingConv.value = true
   try {
     const c = await $fetch<{ messages: Message[] }>(`/api/assistant/conversations/${id}`)
+    // Mientras cargaba se ha abierto otra (o una nueva): esta respuesta ya no toca
+    if (mine !== opening) return
     messages.value = c.messages
     await nextTick()
     scrollDown(true)
   }
   catch (err) {
+    if (mine !== opening) return
     toast.error('No se pudo abrir', errorMessage(err))
     conversationId.value = null
   }
   finally {
-    loadingConv.value = false
+    if (mine === opening) loadingConv.value = false
   }
 }
 
@@ -199,7 +205,9 @@ async function send(text?: string, spoken = false) {
   catch (err) {
     if ((err as Error).name !== 'AbortError') {
       answer.error = true
-      answer.content = answer.content || (err as Error).message || 'No se pudo responder'
+      // Sin red, el navegador solo dice «Failed to fetch» (o «network error» si se corta a media respuesta)
+      const why = isOffline(err) ? errorMessage(err) : (err as Error).message || 'No se pudo responder'
+      answer.content = answer.content ? `${answer.content}\n\n${why}` : why
     }
   }
   finally {

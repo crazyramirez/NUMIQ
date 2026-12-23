@@ -12,6 +12,8 @@ const showPassword = ref(false)
 const loading = ref(false)
 const errors = reactive<Record<string, string | null>>({ name: null, email: null, password: null })
 const error = ref<string | null>(null)
+// La cuenta ya está creada pero no se pudo unir a la empresa: al reintentar, solo se acepta la invitación
+const created = ref(false)
 // Escritorio: la cuenta y los datos viven en este ordenador
 const { desktop } = useDesktop()
 
@@ -31,17 +33,21 @@ async function submit() {
   error.value = null
   Object.keys(errors).forEach(k => (errors[k] = null))
   try {
-    await $fetch('/api/auth/register', { method: 'POST', body: form })
-    await refreshSession()
+    if (!created.value) {
+      await $fetch('/api/auth/register', { method: 'POST', body: form })
+      created.value = true
+      await refreshSession()
+    }
     if (invitation) {
       try {
         await $fetch(`/api/invites/${invitation}/accept`, { method: 'POST' })
         await refreshMe()
-        return navigateTo('/')
       }
       catch (err) {
-        error.value = errorMessage(err)
+        error.value = `Tu cuenta ya está creada, pero no hemos podido unirte a la empresa. ${errorMessage(err)}`
+        return
       }
+      return await navigateTo('/')
     }
     const r = typeof route.query.r === 'string' && route.query.r.startsWith('/') ? route.query.r : null
     await navigateTo(r ?? '/bienvenida')
@@ -83,7 +89,8 @@ async function submit() {
         <p v-if="error" class="alert" role="alert"><Icon name="ph:warning-circle-fill" /> {{ error }}</p>
       </Transition>
 
-      <UiButton type="submit" variant="primary" size="lg" block :loading="loading" icon-right="ph:arrow-right">Crear cuenta</UiButton>
+      <UiButton type="submit" variant="primary" size="lg" block :loading="loading" icon-right="ph:arrow-right">{{ created && invitation ? 'Unirme a la empresa' : 'Crear cuenta' }}</UiButton>
+      <UiButton v-if="created && invitation && error" variant="ghost" block to="/bienvenida">Seguir sin unirme</UiButton>
     </form>
 
     <p class="switch">¿Ya tienes cuenta? <NuxtLink to="/login" class="link">Entra</NuxtLink></p>

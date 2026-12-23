@@ -2,7 +2,8 @@ import { and, eq, inArray, or } from 'drizzle-orm'
 import { z } from 'zod'
 
 export const salesPaymentSchema = z.object({
-  amount: z.number().finite().positive().max(999999999999).optional(),
+  // Negativo: lo que se devuelve al cliente por una rectificativa
+  amount: z.number().finite().min(-999999999999).max(999999999999).refine(v => v !== 0, 'El importe no puede ser cero').optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => {
     const d = new Date(`${v}T12:00:00Z`)
     return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v
@@ -34,9 +35,14 @@ export async function changeSalesPayments(companyId: number, documentId: number,
     if (change.action === 'save') {
       const otherPaid = round2(payments.filter(payment => payment.id !== paymentId).reduce((sum, payment) => sum + payment.amount, 0))
       const remaining = round2(doc.total - otherPaid)
-      const amount = round2(change.input.amount ?? remaining)
-      if (amount <= 0 || amount > remaining + 0.005) throw createError({ statusCode: 400, statusMessage: 'El cobro debe ser positivo y no superar el importe pendiente de la factura' })
-      const values = { amount, date: change.input.date ?? toISODate(new Date()), method: change.input.method, notes: change.input.notes ?? null }
+      // Una rectificativa que resta se salda devolviendo dinero: el cobro va en negativo, se escriba con signo o sin él
+      const refund = doc.total < 0
+      const wanted = change.input.amount ?? remaining
+      const amount = round2(refund && change.input.amount != null ? -Math.abs(wanted) : wanted)
+      if (refund ? amount >= 0 || amount < remaining - 0.005 : amount <= 0 || amount > remaining + 0.005) {
+        throw createError({ statusCode: 400, statusMessage: refund ? 'La devolución no puede superar lo que queda por devolver de la rectificativa' : 'El cobro debe ser positivo y no superar el importe pendiente de la factura' })
+      }
+      const values = { amount, date: change.input.date ?? madridToday(), method: change.input.method, notes: change.input.notes ?? null }
       detach = !!original && (original.amount !== amount || original.date !== values.date || original.method !== values.method)
       if (original) {
         await tx.update(p).set({ ...values, ...(detach ? { bankAccountId: null } : {}) }).where(eq(p.id, original.id))

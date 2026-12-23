@@ -4,6 +4,7 @@
  */
 export default defineEventHandler(async (event) => {
   const { company, user } = await requireCompany(event)
+  limitUse('import-files', { userId: user.id, companyId: company.id }, 1500, 10 * 60_000, 'Estás subiendo muchos archivos seguidos: espera unos minutos')
   const id = idParam(event)
   const batch = await getBatch(company.id, id)
   if (batch.status === 'done') throw createError({ statusCode: 409, statusMessage: 'Esta importación ya está terminada' })

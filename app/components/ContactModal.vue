@@ -86,7 +86,13 @@ const isEdit = computed(() => !!props.contactId)
 const roleLabel = computed(() => (props.role === 'client' ? 'cliente' : 'proveedor'))
 const title = computed(() => (isEdit.value ? `Editar ${roleLabel.value}` : `Nuevo ${roleLabel.value}`))
 
+const { mark, beforeClose } = useDiscardGuard(open, () => [form.value, !!logoPending.value, logoRemove.value])
+
+// Cerrada o cambiada de ficha mientras cargaba: lo que llegue tarde se descarta (n ≠ loadSeq)
+let loadSeq = 0
 watch(open, async (v) => {
+  const n = ++loadSeq
+  loading.value = false
   logoPending.value = null
   logoRemove.value = false
   if (!v) return
@@ -98,22 +104,26 @@ watch(open, async (v) => {
     loading.value = true
     try {
       const c = await $fetch<ContactForm & { id: number, logoUrl: string | null }>(`/api/contacts/${props.contactId}`)
+      if (n !== loadSeq) return
       logoUrl.value = c.logoUrl
       const base = blank()
       form.value = Object.fromEntries(Object.keys(base).map(k => [k, (c as unknown as Record<string, unknown>)[k] ?? (base as unknown as Record<string, unknown>)[k]])) as unknown as ContactForm
       more.value = !!(c.iban || c.tradeName || c.notes || c.irpfRate != null || c.paymentTermsDays != null)
     }
     catch (err) {
+      if (n !== loadSeq) return
       toast.error(errorMessage(err))
       open.value = false
+      return
     }
     finally {
-      loading.value = false
+      if (n === loadSeq) loading.value = false
     }
   }
   else {
     form.value = blank()
   }
+  mark()
   if (form.value.isSupplier && !categories.value.length) {
     categories.value = await $fetch<typeof categories.value>('/api/categories').catch(() => [])
   }
@@ -300,15 +310,24 @@ async function save(flags: { allowDuplicate?: boolean, useExisting?: boolean } =
         return
       }
     }
-    if (logoPending.value) {
-      const fd = new FormData()
-      fd.append('file', logoPending.value, logoPending.value.type === 'image/png' ? 'logo.png' : 'logo.jpg')
-      await $fetch(`/api/contacts/${id}/logo`, { method: 'POST', body: fd })
+    // La ficha ya está guardada: si falla el logotipo se dice aparte (reintentar desde aquí la crearía otra vez)
+    let logoError: string | null = null
+    try {
+      if (logoPending.value) {
+        const fd = new FormData()
+        fd.append('file', logoPending.value, logoPending.value.type === 'image/png' ? 'logo.png' : 'logo.jpg')
+        await $fetch(`/api/contacts/${id}/logo`, { method: 'POST', body: fd })
+      }
+      else if (logoRemove.value && logoUrl.value) {
+        await $fetch(`/api/contacts/${id}/logo`, { method: 'DELETE' })
+      }
     }
-    else if (logoRemove.value && logoUrl.value) {
-      await $fetch(`/api/contacts/${id}/logo`, { method: 'DELETE' })
+    catch (err) {
+      logoError = errorMessage(err)
     }
-    toast.success(isEdit.value ? 'Cambios guardados' : `${props.role === 'client' ? 'Cliente' : 'Proveedor'} creado`, body.name)
+    const done = isEdit.value ? 'Cambios guardados' : `${props.role === 'client' ? 'Cliente' : 'Proveedor'} creado`
+    if (logoError) toast.error(`${done}, pero no el logotipo`, `${logoError} Edita la ficha para volver a intentarlo.`)
+    else toast.success(done, body.name)
     emit('saved', id)
     open.value = false
   }
@@ -370,7 +389,7 @@ async function remove() {
     const unassignedCount = (res.unassignedSales ?? 0) + (res.unassignedExpenses ?? 0)
     toast.success(
       props.role === 'client' ? 'Cliente eliminado' : 'Proveedor eliminado',
-      unassignedCount > 0 ? `Se han desasignado ${unassignedCount} documento(s) correctamente.` : form.value.name,
+      unassignedCount > 0 ? `${unassignedCount === 1 ? 'Se ha desasignado' : 'Se han desasignado'} ${plural(unassignedCount, 'documento', 'documentos')}.` : form.value.name,
     )
     emit('deleted', props.contactId)
     open.value = false
@@ -385,7 +404,7 @@ async function remove() {
 </script>
 
 <template>
-  <UiModal v-model="open" :title="title" :subtitle="isEdit ? undefined : 'Solo el nombre es obligatorio. El NIF hace falta para emitirle facturas completas.'" size="md" side>
+  <UiModal v-model="open" :title="title" :subtitle="isEdit ? undefined : 'Solo el nombre es obligatorio. El NIF hace falta para emitirle facturas completas.'" size="md" side :before-close="beforeClose">
     <div v-if="loading" class="loading">
       <div v-for="i in 6" :key="i" class="skeleton" :style="{ height: '38px', width: i % 2 ? '100%' : '70%' }" />
     </div>
@@ -569,7 +588,7 @@ async function remove() {
 }
 
 .del {
-  color: var(--danger-solid);
+  color: var(--danger);
 }
 
 .del:hover {

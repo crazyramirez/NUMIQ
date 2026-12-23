@@ -13,7 +13,7 @@ const REGISTERED_AT_AEAT = ['sent', 'accepted', 'accepted_with_errors'] as const
 export async function deleteSalesDocuments(companyId: number, ids: number[]) {
   const db = useDb()
   const s = tables.salesDocuments
-  const docs = await db.select({ id: s.id, number: s.number, kind: s.kind, status: s.status, total: s.total, fileId: s.fileId })
+  const docs = await db.select({ id: s.id, number: s.number, kind: s.kind, status: s.status, total: s.total, fileId: s.fileId, sourceId: s.sourceId })
     .from(s)
     .where(and(eq(s.companyId, companyId), inArray(s.id, ids)))
   if (!docs.length) return { deleted: [], blocked: [] }
@@ -82,6 +82,10 @@ export async function deleteSalesDocuments(companyId: number, ids: number[]) {
     await tx.delete(s).where(and(eq(s.companyId, companyId), inArray(s.id, docIds)))
   })
 
+  // Presupuestos que se quedan sin ninguna factura: dejan de estar facturados
+  for (const quoteId of new Set(deleted.map(d => d.sourceId))) {
+    if (quoteId && !gone.has(quoteId)) await refreshQuoteInvoiced(companyId, quoteId)
+  }
   for (const p of storedPaths) await deleteStoredFile(p)
   return { deleted, blocked }
 }

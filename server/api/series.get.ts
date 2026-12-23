@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, isNotNull, isNull, max, ne } from 'drizzle-orm'
+import { and, count, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm'
 
 /** Series con el próximo número que se asignará (vista previa en el editor y configuración) */
 export default defineEventHandler(async (event) => {
@@ -14,10 +14,15 @@ export default defineEventHandler(async (event) => {
     : []
   const last = new Map(counters.map(c => [`${c.seriesId}|${c.year}`, c.lastNumber]))
 
+  // El último número emitido: el de este año en las series que se reinician cada año; si no, el de todos
+  const yearly = rows.filter(s => s.yearlyReset).map(s => s.id)
+  const counts = yearly.length
+    ? sql`(${tables.salesDocuments.year} = ${year} OR ${notInArray(tables.salesDocuments.seriesId, yearly)})`
+    : sql`TRUE`
   const issuedRows = rows.length
     ? await db.select({
       seriesId: tables.salesDocuments.seriesId,
-      maxSequence: max(tables.salesDocuments.sequence),
+      maxSequence: sql<number | null>`MAX(CASE WHEN ${counts} THEN ${tables.salesDocuments.sequence} END)`.mapWith(Number),
       count: count(tables.salesDocuments.id),
     })
       .from(tables.salesDocuments)

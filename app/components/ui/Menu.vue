@@ -22,13 +22,29 @@ const panel = ref<HTMLElement>()
 onClickOutside(root, () => (open.value = false), { ignore: [panel] })
 const { style, placedUp } = useFloating(root, panel, open, { align: () => props.align, width: () => props.width, up: () => props.up })
 
+const trigger = () => root.value?.querySelector<HTMLElement>('button, [tabindex]')
+const focusTrigger = () => trigger()?.focus({ preventScroll: true })
+const itemEls = () => [...(panel.value?.querySelectorAll<HTMLElement>('.item') ?? [])]
+
+// El botón lo pone cada pantalla (slot): aquí se anuncia que abre un menú y si está abierto
+function announce() {
+  trigger()?.setAttribute('aria-haspopup', 'menu')
+  trigger()?.setAttribute('aria-expanded', String(open.value))
+}
+onMounted(announce)
+watch(open, async (v) => {
+  await nextTick()
+  announce()
+  if (v) itemEls()[0]?.focus({ preventScroll: true })
+})
+
 function run(item: MenuItem) {
   open.value = false
+  // Lo que abra esta opción (un diálogo) devolverá el foco aquí al cerrarse
+  focusTrigger()
   if (item.to) navigateTo(item.to)
   item.onClick?.()
 }
-
-const focusTrigger = () => root.value?.querySelector<HTMLElement>('button, [tabindex]')?.focus()
 
 function onKey(e: KeyboardEvent) {
   if (!open.value) return
@@ -41,9 +57,10 @@ function onKey(e: KeyboardEvent) {
   }
   if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return
   e.preventDefault()
-  const els = [...(panel.value?.querySelectorAll<HTMLElement>('.item') ?? [])]
+  const els = itemEls()
   const i = els.indexOf(document.activeElement as HTMLElement)
-  els[(i + (e.key === 'ArrowDown' ? 1 : -1) + els.length) % els.length]?.focus()
+  // Desde el propio botón (i = -1), ↓ va a la primera opción y ↑ a la última
+  els[e.key === 'ArrowDown' ? (i + 1) % els.length : (Math.max(i, 0) - 1 + els.length) % els.length]?.focus()
 }
 </script>
 

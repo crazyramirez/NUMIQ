@@ -55,11 +55,36 @@ const { confirm } = useConfirm()
 const id = Number(route.params.id)
 const { href: listHref, back, label: backText } = useBackTo('/documentos')
 
-const { data, refresh, error } = await useFetch<Detail>(`/api/imports/${id}`)
+const { data, error: firstError } = await useFetch<Detail>(`/api/imports/${id}`)
+
+// Al recargar no se usa el refresh de useFetch: si falla (un corte de red), vacía los datos y la importación
+// parecería borrada. Aquí se queda lo último que se leyó y se sigue intentando
+const error = ref<unknown>(firstError.value ?? null)
+const loading = ref(false)
+let last = 0
+async function refresh() {
+  const mine = ++last
+  loading.value = true
+  try {
+    const fresh = await $fetch<Detail>(`/api/imports/${id}`)
+    if (mine !== last) return
+    data.value = fresh
+    error.value = null
+  }
+  catch (err) {
+    if (mine === last) error.value = err
+  }
+  finally {
+    if (mine === last) loading.value = false
+  }
+}
+const notFound = computed(() => (error.value as { statusCode?: number } | null)?.statusCode === 404)
 useHead({ title: computed(() => `${data.value?.batch.name ?? 'Importación'} · NUMIQ`) })
 
 const running = computed(() => !!data.value && (data.value.batch.running || data.value.batch.status === 'processing'))
-const { pause, resume } = useIntervalFn(() => refresh(), 1500, { immediate: false })
+const { pause, resume } = useIntervalFn(() => {
+  if (!loading.value && !notFound.value) refresh()
+}, 1500, { immediate: false })
 watch(running, v => (v ? resume() : pause()), { immediate: true })
 
 const progress = computed(() => {
@@ -294,9 +319,10 @@ const summary = computed(() => {
   <div class="page">
     <a :href="listHref" class="back" @click="back"><Icon name="ph:arrow-left" aria-hidden="true" /> {{ backText }}</a>
 
-    <UiEmpty v-if="error" icon="ph:warning-circle" title="No se encontró esta importación" text="Puede que se haya descartado.">
+    <UiEmpty v-if="notFound" icon="ph:warning-circle" title="No se encontró esta importación" text="Puede que se haya descartado.">
       <UiButton to="/documentos" variant="secondary">Volver</UiButton>
     </UiEmpty>
+    <UiLoadError v-else-if="error && !data" title="No hemos podido cargar la importación" :error="error" :loading="loading" @retry="refresh()" />
 
     <template v-else-if="data">
       <header class="page-head">

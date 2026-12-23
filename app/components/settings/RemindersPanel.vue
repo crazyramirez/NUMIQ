@@ -34,17 +34,18 @@ const TOKENS = [
 
 const form = reactive<Settings>({ enabled: false, days: [3, 15, 30], message: '', attachPdf: true })
 const original = ref('')
+const dirty = computed(() => JSON.stringify(form) !== original.value)
 const saving = ref(false)
 const sending = ref(false)
 const error = ref<string | null>(null)
 
 watch(() => data.value?.settings, (s) => {
-  if (!s) return
+  // Con cambios sin guardar no se pisa lo que se está escribiendo: se guardan en la siguiente pasada
+  if (!s || (original.value && dirty.value)) return
   Object.assign(form, { ...s, days: [...s.days], message: s.message ?? '' })
   original.value = JSON.stringify(form)
 }, { immediate: true })
 
-const dirty = computed(() => JSON.stringify(form) !== original.value)
 const readyCount = computed(() => data.value?.queue.filter(i => i.ready).length ?? 0)
 const noEmail = computed(() => data.value?.queue.filter(i => i.problem === 'no_email').length ?? 0)
 
@@ -69,15 +70,23 @@ function insert(token: string) {
 
 const autoSaving = ref(false)
 const lastSaved = ref<Date | null>(null)
+let again = false
 
 async function save(silent: boolean | Event = false) {
   const isSilent = typeof silent === 'boolean' ? silent : false
+  // De uno en uno: dos a la vez podrían llegar cambiados de orden
+  if (saving.value) {
+    again = true
+    return
+  }
   error.value = null
   saving.value = true
+  // Lo que se escriba mientras se guarda sigue contando como cambio
+  const sent = JSON.stringify(form)
   if (isSilent) autoSaving.value = true
   try {
     await $fetch('/api/reminders', { method: 'PUT', body: { ...form, message: form.message?.trim() || null } })
-    original.value = JSON.stringify(form)
+    original.value = sent
     lastSaved.value = new Date()
     if (!isSilent) {
       toast.success(form.enabled ? 'Recordatorios activados' : 'Recordatorios guardados', form.enabled ? 'NUMIQ avisará a tus clientes en horario laboral.' : undefined)
@@ -91,6 +100,10 @@ async function save(silent: boolean | Event = false) {
   finally {
     saving.value = false
     autoSaving.value = false
+    if (again) {
+      again = false
+      if (dirty.value) void save(true)
+    }
   }
 }
 
@@ -543,7 +556,7 @@ function nextLabel(i: Item) {
 }
 
 .status-indicator.saving {
-  color: var(--brand);
+  color: var(--brand-text);
   background: var(--brand-soft);
 }
 

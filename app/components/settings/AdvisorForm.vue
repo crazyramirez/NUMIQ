@@ -19,18 +19,26 @@ const original = ref('')
 const errors = ref<Record<string, string>>({})
 const saving = ref(false)
 const loading = ref(true)
+const loadError = ref<unknown>(null)
 
-onMounted(async () => {
+async function load() {
+  loading.value = true
   try {
     const r = await $fetch<{ advisor: Advisor | null }>('/api/advisor')
     const a = r.advisor
     form.value = a ? { name: a.name ?? '', firm: a.firm ?? '', email: a.email ?? '', cc: a.cc.join(', '), phone: a.phone ?? '', message: a.message ?? '' } : blank()
+    original.value = JSON.stringify(form.value)
+    loadError.value = null
+  }
+  catch (err) {
+    // Sin leer lo que hay guardado no se enseña el formulario en blanco: guardarlo borraría los datos del gestor
+    loadError.value = err
   }
   finally {
-    original.value = JSON.stringify(form.value)
     loading.value = false
   }
-})
+}
+onMounted(load)
 
 const dirty = computed(() => JSON.stringify(form.value) !== original.value)
 
@@ -38,8 +46,9 @@ async function save() {
   errors.value = {}
   saving.value = true
   try {
+    const sent = JSON.stringify(form.value)
     const r = await $fetch<{ advisor: Advisor | null }>('/api/advisor', { method: 'PUT', body: form.value })
-    original.value = JSON.stringify(form.value)
+    original.value = sent
     toast.success('Datos del gestor guardados')
     emit('saved', r.advisor)
   }
@@ -59,6 +68,9 @@ async function save() {
     <div v-if="loading" class="stack gap-3">
       <div v-for="i in 3" :key="i" class="skeleton" style="height: 40px" />
     </div>
+    <UiEmpty v-else-if="loadError" icon="ph:cloud-warning" title="No hemos podido cargar los datos del gestor" :text="errorMessage(loadError)" compact>
+      <UiButton icon="ph:arrow-clockwise" @click="load">Reintentar</UiButton>
+    </UiEmpty>
     <fieldset v-else :disabled="!props.canEdit" class="fs">
       <div class="form-grid">
         <UiInput v-model="form.name" class="c-6" label="Nombre del gestor" placeholder="Ej. Carmen Prado" autocomplete="off" :error="errors.name" />
@@ -69,7 +81,7 @@ async function save() {
         <UiTextarea v-if="!compact" v-model="form.message" class="c-12" label="Mensaje habitual (opcional)" placeholder="Hola Carmen: te envío la documentación del trimestre. Cualquier cosa, me dices." :error="errors.message" />
       </div>
     </fieldset>
-    <div v-if="props.canEdit && !loading" class="actions">
+    <div v-if="props.canEdit && !loading && !loadError" class="actions">
       <slot name="actions" />
       <UiButton type="submit" variant="primary" icon="ph:check-bold" :loading="saving" :disabled="!dirty">Guardar</UiButton>
     </div>

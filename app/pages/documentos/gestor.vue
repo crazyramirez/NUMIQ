@@ -58,12 +58,12 @@ const periodQuery = computed(() => {
 })
 const rangeOk = computed(() => gran.value !== 'range' || (!!from.value && !!to.value && from.value <= to.value))
 
-const { data: preview, pending: loadingPreview } = await useFetch<Preview>('/api/advisor/preview', {
+const { data: preview, pending: loadingPreview, error: previewError, refresh: refreshPreview } = await useFetch<Preview>('/api/advisor/preview', {
   query: periodQuery,
   watch: [periodQuery],
   immediate: true,
 })
-const { data: info, refresh: refreshInfo } = await useFetch<{ advisor: Advisor | null, mail: boolean, packs: Pack[] }>('/api/advisor', { default: () => ({ advisor: null, mail: true, packs: [] }) })
+const { data: info, refresh: refreshInfo, pending: loadingInfo, error: infoError } = await useFetch<{ advisor: Advisor | null, mail: boolean, packs: Pack[] }>('/api/advisor', { default: () => ({ advisor: null, mail: true, packs: [] }) })
 const { page: packPage, pages: packPages, items: shownPacks, size: packSize, total: packTotal } = usePaged(() => info.value.packs)
 
 const granOptions = [
@@ -96,7 +96,8 @@ const size = computed(() => {
   const vaultBytes = p.vault.filter(v => vaultIds.value.includes(v.id)).reduce((s, v) => s + v.size, 0)
   return (incIssued.value ? p.issued.count * 30_000 : 0) + (incReceived.value ? p.received.bytes : 0) + vaultBytes + (incSummary.value ? 50_000 : 0)
 })
-const nothing = computed(() => !incIssued.value && !incReceived.value && !incSummary.value && !vaultIds.value.length)
+const previewFailed = computed(() => !!previewError.value && !preview.value && rangeOk.value)
+const nothing = computed(() => previewFailed.value || !incIssued.value && !incReceived.value && !incSummary.value && !vaultIds.value.length)
 
 // Documentos nuevos al archivo del periodo (último trimestre del rango)
 const uploadFolder = ref('banco')
@@ -326,7 +327,9 @@ const expired = (p: Pack) => new Date(p.expiresAt) < new Date()
             <span v-if="loadingPreview" class="spinner-sm" aria-hidden="true" />
           </div>
 
-          <div class="incl">
+          <UiLoadError v-if="previewFailed" bare compact title="No hemos podido cargar este periodo" :error="previewError" :loading="loadingPreview" @retry="refreshPreview()" />
+
+          <div v-show="!previewFailed" class="incl">
             <label class="opt" :class="{ on: incIssued }">
               <input v-model="incIssued" type="checkbox">
               <span class="o-ic issued" aria-hidden="true"><Icon name="ph:receipt" /></span>
@@ -353,7 +356,7 @@ const expired = (p: Pack) => new Date(p.expiresAt) < new Date()
             </label>
           </div>
 
-          <div class="vault">
+          <div v-show="!previewFailed" class="vault">
             <p class="eyebrow">Documentación adicional del archivo</p>
             <p v-if="!preview?.vault.length" class="muted small">No hay documentos en el archivo para este periodo.{{ readOnly ? '' : ' Añade extractos del banco, contratos o justificantes:' }}</p>
             <div v-for="[folder, list] in vaultByFolder" :key="folder" class="v-group">
@@ -413,16 +416,18 @@ const expired = (p: Pack) => new Date(p.expiresAt) < new Date()
                 <p v-if="info.advisor.name && info.advisor.firm" class="a-sub truncate">{{ info.advisor.firm }}</p>
                 <p class="a-sub truncate">{{ info.advisor.email }}</p>
               </template>
+              <p v-else-if="infoError" class="a-sub">No hemos podido cargar sus datos.</p>
               <p v-else class="a-sub">Guarda sus datos y el correo se rellenará solo cada vez.</p>
             </div>
           </div>
-          <UiButton class="a-btn" :variant="info.advisor ? 'ghost' : 'primary'" size="sm" :icon="info.advisor ? 'ph:pencil-simple' : 'ph:plus'" block @click="advisorOpen = true">
+          <UiButton class="a-btn" :variant="info.advisor ? 'ghost' : 'primary'" size="sm" :icon="info.advisor ? 'ph:pencil-simple' : 'ph:plus'" block :disabled="!!infoError" @click="advisorOpen = true">
             {{ info.advisor ? 'Editar datos' : 'Añadir a mi gestor' }}
           </UiButton>
         </UiCard>
 
         <UiCard title="Envíos anteriores" icon="ph:clock-counter-clockwise" padding="none" class="rise history" style="--i: 3">
-          <UiEmpty v-if="!info.packs.length" compact icon="ph:paper-plane-tilt" title="Aún no has enviado nada" />
+          <UiLoadError v-if="infoError && !info.packs.length" bare compact title="No hemos podido cargar tus envíos" :error="infoError" :loading="loadingInfo" @retry="refreshInfo()" />
+          <UiEmpty v-else-if="!info.packs.length" compact icon="ph:paper-plane-tilt" title="Aún no has enviado nada" />
           <ul v-else class="packs">
             <li v-for="p in shownPacks" :key="p.id" v-ctx="() => packCtx(p)" class="pack">
               <div class="grow min0">

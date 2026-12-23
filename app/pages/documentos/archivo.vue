@@ -36,7 +36,7 @@ const year = useQueryState('anio', now.getFullYear(), { parse: r => Number(r) ||
 const quarter = useQueryState('t', String(quarterOf(now)), { allowed: ['all', '1', '2', '3', '4'] })
 const folder = useQueryState('carpeta', 'all')
 
-const { data, refresh, pending } = await useFetch<VaultData>('/api/vault', {
+const { data, refresh, pending, error: loadError } = await useFetch<VaultData>('/api/vault', {
   query: computed(() => ({ year: year.value, quarter: quarter.value === 'all' ? undefined : quarter.value })),
   default: () => ({ files: [], folders: {}, quarters: {} }),
   watch: [year, quarter],
@@ -262,7 +262,8 @@ const quarterModel = computed({ get: () => quarter.value, set: (v: string) => { 
         <p class="section-title">{{ folder === 'all' ? 'Todos los documentos' : vaultFolder(folder).label }} · {{ periodLabel }}</p>
         <span class="muted small num">{{ files.length }} documento{{ files.length === 1 ? '' : 's' }} · {{ fileSize(totalBytes) }}</span>
       </header>
-      <UiEmpty v-if="!files.length" compact icon="ph:archive" title="No hay documentos aquí" :text="!uploadOptions.length ? 'Nada guardado en esta carpeta y periodo.' : 'Sube extractos del banco, contratos o justificantes: tu gestoría los tendrá ordenados por trimestre.'" />
+      <UiLoadError v-if="loadError && !data.files.length" bare compact title="No hemos podido cargar el archivo" :error="loadError" :loading="pending" @retry="refresh()" />
+      <UiEmpty v-else-if="!files.length" compact icon="ph:archive" title="No hay documentos aquí" :text="!uploadOptions.length ? 'Nada guardado en esta carpeta y periodo.' : 'Sube extractos del banco, contratos o justificantes: tu gestoría los tendrá ordenados por trimestre.'" />
       <ul v-else class="files">
         <li v-for="f in shown" :key="f.id" v-ctx="() => ctxFor(f)" class="file">
           <button type="button" class="f-main" @click="show(f)">

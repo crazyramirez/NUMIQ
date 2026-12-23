@@ -16,7 +16,7 @@ export default defineEventHandler(async (event) => {
   const { company, user } = await requireCompany(event)
   const id = idParam(event)
   const input = await readInput(event, schema)
-  const { fiscal } = await attachExpenseDocument(company.id, id, input)
+  const { fiscal } = await attachExpenseDocument(company.id, id, input, user.id)
   await audit(event, { companyId: company.id, userId: user.id, action: 'expense.document', entity: 'expense', entityId: id, data: { fileId: input.fileId, fiscal } })
   return { ok: true, fiscal }
 })

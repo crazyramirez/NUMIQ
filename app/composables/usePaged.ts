@@ -9,6 +9,9 @@ export function usePageSize() {
   })
 }
 
+/** Lo más que devuelven de una vez los listados de facturas y gastos (`limit` del servidor) */
+export const LIST_LIMIT = 1000
+
 /**
  * Paginación en el cliente de un listado ya cargado: los elementos de la página a la vista y cuántas hay.
  * Al cambiar los filtros (`reset`) vuelve a la primera; si el listado encoge (al borrar), no se queda en una página vacía.

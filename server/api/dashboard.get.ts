@@ -47,15 +47,16 @@ export default defineEventHandler(async (event) => {
     ? new Map((await useDb().select({ id: c.id, logoPath: c.logoPath }).from(c).where(and(eq(c.companyId, company.id), inArray(c.id, topIds)))).map(r => [r.id, r.logoPath]))
     : new Map<number, string | null>()
 
-  // Concepto de cada factura reciente, como en el listado
-  const concepts = await salesConcepts(recent)
-
-  // Lo que hay que hacer hoy, cada cosa con su botón (Inicio lo pone lo primero)
-  const tasks = await todayTasks(company, now, { role })
-  // Tu dinero: saldo del banco menos lo que es de Hacienda y lo que debes
-  const money = await freeMoney(company, now)
-
-  const insights = await computeInsights(company, { quarter, year, vat303, irpf130, receivables: recv, monthly, top, ytd })
+  const [concepts, tasks, money, deadlines, insights] = await Promise.all([
+    // Concepto de cada factura reciente, como en el listado
+    salesConcepts(recent),
+    // Lo que hay que hacer hoy, cada cosa con su botón (Inicio lo pone lo primero)
+    todayTasks(company, now, { role }),
+    // Tu dinero: saldo del banco menos lo que es de Hacienda y lo que debes
+    freeMoney(company, now),
+    nextDeadlines(company, now, 4),
+    computeInsights(company, { quarter, year, vat303, irpf130, receivables: recv, monthly, top, ytd }),
+  ])
 
   return {
     period: { year, quarter, from: q.from, to: q.to },
@@ -73,7 +74,7 @@ export default defineEventHandler(async (event) => {
     topClients: top.map(t => ({ ...t, logoUrl: contactLogoUrl(t.id, t.id ? logos.get(t.id) : null) })),
     expensesByCategory: byCategory,
     recent: recent.map(({ description: _description, ...r }) => ({ ...r, conceptPreview: concepts.get(r.id)?.conceptPreview ?? null, overdue: !isQuoteKind(r.kind) && isOpenStatus(r.status) && !!r.dueDate && r.dueDate < today })),
-    deadlines: upcomingDeadlines(now, company.kind, 4),
+    deadlines,
     tasks,
     money,
     insights,

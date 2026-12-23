@@ -4,7 +4,7 @@ import { z } from 'zod'
 const schema = z.object({
   name: z.string().trim().min(2, 'Escribe tu nombre').max(120).optional(),
   currentPassword: z.string().max(200).optional(),
-  newPassword: z.string().min(8, 'La contraseña nueva necesita al menos 8 caracteres').max(200).optional(),
+  newPassword: newPasswordField('La contraseña nueva necesita al menos 8 caracteres').optional(),
 })
 
 /** Datos de la propia cuenta: nombre y contraseña (pide la actual) */
@@ -25,6 +25,11 @@ export default defineEventHandler(async (event) => {
   if (!Object.keys(values).length) return { ok: true }
   await db.update(tables.users).set(values).where(eq(tables.users.id, me.id))
   if (values.name) await setUserSession(event, { user: sessionUser({ ...user!, name: values.name }) })
+  if (input.newPassword) {
+    // Quien tuviera la contraseña antigua se queda fuera en todos los dispositivos
+    await renewSession(event, me.id)
+    await sendPasswordChangedEmail(event, me)
+  }
   await audit(event, { userId: me.id, action: input.newPassword ? 'user.password.change' : 'user.update' })
   return { ok: true }
 })

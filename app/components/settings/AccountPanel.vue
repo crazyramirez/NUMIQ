@@ -38,7 +38,7 @@ async function savePassword() {
   try {
     await $fetch('/api/me', { method: 'PATCH', body: { currentPassword: pw.value.current, newPassword: pw.value.next } })
     pw.value = { current: '', next: '', repeat: '' }
-    toast.success('Contraseña cambiada')
+    toast.success('Contraseña cambiada', 'Se ha cerrado la sesión en tus demás dispositivos.')
   }
   catch (err) {
     if (errorField(err) === 'currentPassword') pwErrors.value.current = errorMessage(err)
@@ -46,6 +46,29 @@ async function savePassword() {
   }
   finally {
     savingPw.value = false
+  }
+}
+
+// ─── Móvil perdido, ordenador prestado… ───
+const { confirm } = useConfirm()
+const closing = ref(false)
+async function closeOthers() {
+  const ok = await confirm({
+    title: '¿Cerrar la sesión en los demás dispositivos?',
+    body: 'Tendrás que volver a entrar en ellos. Aquí sigues dentro.',
+    confirmLabel: 'Cerrar las demás',
+  })
+  if (!ok) return
+  closing.value = true
+  try {
+    await $fetch('/api/me/sessions', { method: 'DELETE' })
+    toast.success('Hecho', 'Solo sigue abierta la sesión de este dispositivo.')
+  }
+  catch (err) {
+    toast.error('No se pudieron cerrar', errorMessage(err))
+  }
+  finally {
+    closing.value = false
   }
 }
 
@@ -100,6 +123,12 @@ async function resend() {
           <UiButton type="submit" variant="primary" icon="ph:lock-key" :loading="savingPw" :disabled="!pw.current || !pw.next">Cambiar contraseña</UiButton>
         </div>
       </form>
+    </UiCard>
+
+    <UiCard v-if="!desktop" title="Sesiones abiertas" icon="ph:devices" subtitle="¿Has perdido el móvil o entraste en un ordenador que no es tuyo? Ciérralas desde aquí.">
+      <div class="act">
+        <UiButton icon="ph:sign-out" :loading="closing" @click="closeOthers">Cerrar sesión en los demás dispositivos</UiButton>
+      </div>
     </UiCard>
 
     <SettingsAccountDelete />

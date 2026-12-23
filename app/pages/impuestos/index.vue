@@ -40,7 +40,7 @@ function quarterState(q: Quarter) {
   if (!q.started) return { label: 'Próximo', tone: 'neutral' as const, icon: 'ph:hourglass' }
   if (!q.closed) return { label: 'En curso', tone: 'brand' as const, icon: 'ph:circle-dashed' }
   if (q.dueDate && daysUntil(q.dueDate) >= 0) return { label: 'Por presentar', tone: 'warning' as const, icon: 'ph:clock-countdown' }
-  return { label: 'Plazo cerrado', tone: 'neutral' as const, icon: 'ph:check' }
+  return { label: 'Plazo cerrado', tone: 'neutral' as const, icon: 'ph:lock-simple' }
 }
 
 const MODEL_EXPLAIN: Record<string, string> = {
@@ -51,9 +51,9 @@ const MODEL_EXPLAIN: Record<string, string> = {
 }
 
 // Primero en lenguaje de todos los días; el número de modelo va al lado como etiqueta
-const MODEL_SHORT: Record<string, string> = { '303': 'IVA del trimestre', '130': 'Pago a cuenta del IRPF', '111': 'Retenciones a profesionales', '115': 'Retención del alquiler', '202': 'Pago a cuenta de Sociedades' }
+const MODEL_SHORT: Record<string, string> = { '303': 'IVA del trimestre', '130': 'Pago a cuenta del IRPF', '111': 'Retenciones de nóminas y profesionales', '115': 'Retención del alquiler', '202': 'Pago a cuenta de Sociedades' }
 
-type ModelData = { result: number, accrued?: number, deductible?: number, income?: number, expenses?: number, netIncome?: number, withheld?: number, base?: number, recipients?: number }
+type ModelData = { result: number, accrued?: number, deductible?: number, income?: number, expenses?: number, netIncome?: number, withheld?: number, base?: number, recipients?: number, recordedExpenses?: number, hardExpenses?: number, twenty?: number, paidBefore?: number, work?: { base: number, recipients: number }, professionals?: { base: number, recipients: number } }
 
 function modelRows(q: Quarter) {
   if (!q.models) return []
@@ -81,13 +81,16 @@ function details(model: string, m: ModelData) {
     case '130':
       return [
         { label: 'Ingresos acumulados del año', value: m.income ?? 0 },
-        { label: 'Gastos deducibles acumulados', value: -(m.expenses ?? 0) },
+        { label: 'Gastos deducibles acumulados', value: -(m.recordedExpenses ?? m.expenses ?? 0) },
+        ...(m.hardExpenses ? [{ label: 'Gastos de difícil justificación', value: -m.hardExpenses }] : []),
         { label: 'Rendimiento neto', value: m.netIncome ?? 0, strong: true },
         { label: 'Retenciones que te han practicado', value: -(m.withheld ?? 0) },
+        ...(m.paidBefore ? [{ label: 'Pagado en trimestres anteriores', value: -m.paidBefore }] : []),
       ]
     default:
       return [
         { label: 'Base sujeta a retención', value: m.base ?? 0 },
+        ...(m.work?.base && m.professionals?.base ? [{ label: 'De nóminas', value: m.work.base }, { label: 'De profesionales', value: m.professionals.base }] : []),
         { label: 'Perceptores', value: m.recipients ?? 0, count: true },
       ]
   }
@@ -115,6 +118,7 @@ const ANNUAL = [
   { model: '347', label: 'Operaciones con terceros', hint: 'Durante febrero' },
 ]
 const annualFiling = (model: string) => data.value?.filings.find(f => f.model === model && f.period === '0A' && (f.status === 'filed' || f.status === 'paid')) ?? null
+const annual = computed(() => ANNUAL.filter(a => a.model !== '390' || data.value?.filesVat !== false || annualFiling('390')))
 function presentAnnual(model: string) {
   fileModel.value = model
   fileQuarter.value = null
@@ -126,6 +130,23 @@ async function unfile(id: number, model: string) {
   if (!ok) return
   await $fetch(`/api/taxes/filings/${id}`, { method: 'DELETE' }).catch(err => toast.error('No se pudo deshacer', errorMessage(err)))
   await refresh()
+}
+
+// Plazo terminado que se presentó fuera de NUMIQ: se marca de un toque
+const marking = ref<string | null>(null)
+async function markDone(d: { year: number, filingPeriod: string, pending: string[], end: string, title: string }) {
+  marking.value = d.end + d.title
+  try {
+    await $fetch('/api/taxes/filings/mark', { method: 'POST', body: { year: d.year, period: d.filingPeriod, models: d.pending } })
+    toast.success(`${d.title} marcado como presentado`, 'Con el importe que calcula NUMIQ. Abre el modelo para añadir el justificante o corregirlo.')
+    await refresh()
+  }
+  catch (err) {
+    toast.error('No se pudo marcar', errorMessage(err))
+  }
+  finally {
+    marking.value = null
+  }
 }
 
 // ─── Clic derecho en un modelo: presentar, justificante, desglose, copiar el importe ───
@@ -181,7 +202,7 @@ const corpRates = computed(() => {
   const b = c.brackets
   return `${SIZE_LABEL[c.size]} · ${b.length > 1 ? `${b[0]!.rate} % hasta 50.000 € y ${b[1]!.rate} % el resto` : `${b[0]!.rate} %`}`
 })
-const needsQuota = computed(() => corp.value?.method === 'cuota' && corp.value.settings.lastQuota == null)
+const needsQuota = computed(() => !!corp.value?.payments.some(p => p.needsQuota && !corpFiling('202', p.period)))
 
 const corpFiling = (model: '200' | '202', period: string) =>
   data.value?.filings.find(f => f.model === model && f.period === period && (f.status === 'filed' || f.status === 'paid')) ?? null
@@ -189,7 +210,7 @@ const corpFiling = (model: '200' | '202', period: string) =>
 function paymentDetails(p: CorpPayment) {
   if (p.method === 'cuota') {
     return [
-      { label: 'Cuota de tu último Impuesto sobre Sociedades', value: p.lastQuota ?? 0 },
+      { label: `Cuota del Impuesto sobre Sociedades de ${p.quotaYear}${p.assumedQuota ? ' (estimada)' : ''}`, value: p.lastQuota ?? 0 },
       { label: '18 % de esa cuota', value: p.estimated, strong: true },
     ]
   }
@@ -229,9 +250,10 @@ const summary = computed(() => {
   const a = data.value?.annual
   if (!a) return []
   return [
-    { label: 'Ingresos', value: a.income, icon: 'ph:arrow-circle-up-right' },
-    { label: 'Gastos deducibles', value: a.deductibleExpenses, icon: 'ph:arrow-circle-down-left' },
-    { label: 'Beneficio', value: a.profit, icon: 'ph:chart-line-up' },
+    // Los que usan los modelos, para que las tres cifras cuadren entre sí y con ellos
+    { label: 'Ingresos', value: a.fiscalIncome, icon: 'ph:arrow-circle-up-right' },
+    { label: 'Gastos deducibles', value: a.fiscalExpenses, icon: 'ph:arrow-circle-down-left' },
+    { label: 'Beneficio fiscal', value: round2(a.fiscalIncome - a.fiscalExpenses), icon: 'ph:chart-line-up' },
     { label: 'IVA repercutido', value: a.vatCharged, icon: 'ph:receipt' },
     { label: 'IVA deducible', value: a.vatDeductible, icon: 'ph:wallet' },
     ...(corp.value ? [{ label: 'Sociedades estimado', value: corp.value.quota, icon: 'ph:buildings' }] : []),
@@ -371,7 +393,7 @@ const quarterMonths = ['ene – mar', 'abr – jun', 'jul – sep', 'oct – dic
 
             <div v-if="needsQuota" class="corp-alert">
               <Icon name="ph:info-fill" aria-hidden="true" />
-              <p class="grow">Para calcular los pagos fraccionados indica la cuota de tu último Impuesto sobre Sociedades.</p>
+              <p class="grow">Para calcular los pagos fraccionados, y saber si te tocan, indica la cuota de tu último Impuesto sobre Sociedades.</p>
               <UiButton v-if="!readOnly" size="sm" variant="secondary" @click="corpOpen = true">Indicarla</UiButton>
             </div>
 
@@ -464,17 +486,22 @@ const quarterMonths = ['ene – mar', 'abr – jun', 'jul – sep', 'oct – dic
         <aside class="side">
           <UiCard class="rise cal" style="--i: 6" icon="ph:calendar-dots" title="Calendario fiscal" subtitle="Próximos plazos de la AEAT">
             <ol class="timeline">
-              <li v-for="d in data.upcoming" :key="`${d.end}-${d.title}`" class="t-item" :class="{ soon: daysUntil(d.end) < 15 }">
+              <li v-for="d in data.upcoming" :key="`${d.end}-${d.title}`" class="t-item" :class="{ soon: daysUntil(d.end) < 15 && d.status !== 'overdue', late: d.status === 'overdue' }">
                 <div class="t-date" aria-hidden="true">
                   <span class="t-d num">{{ dayOf(d.end) }}</span>
                   <span class="t-m">{{ monthOf(d.end) }}</span>
                 </div>
                 <div class="grow">
                   <p class="t-title">{{ d.title }}</p>
-                  <p class="t-sub">{{ d.period }} · <span class="sr-only">vence el {{ fdate(d.end) }}, </span>{{ relDays(d.end) }}</p>
+                  <p class="t-sub">{{ d.period }} · <template v-if="d.status === 'overdue'">el plazo acabó el {{ fdate(d.end) }}</template><template v-else><span class="sr-only">vence el {{ fdate(d.end) }}, </span>{{ relDays(d.end) }}</template></p>
                   <ul class="t-models">
-                    <li v-for="m in d.models" :key="m" :title="MODEL_NAMES[m]"><span class="model-chip num">{{ m }}</span><span class="t-mname">{{ MODEL_NAMES[m] }}</span></li>
+                    <li v-for="m in d.pending.length ? d.pending : d.models" :key="m" :title="MODEL_NAMES[m]"><span class="model-chip num">{{ m }}</span><span class="t-mname">{{ MODEL_NAMES[m] }}</span></li>
                   </ul>
+                  <p v-if="d.needsQuota" class="t-note">Indica la cuota de tu último impuesto para saber si te toca.</p>
+                  <div v-if="d.status === 'overdue'" class="t-late">
+                    <p>No consta como presentado en NUMIQ.</p>
+                    <UiButton v-if="canFile" size="sm" icon="ph:seal-check" :loading="marking === d.end + d.title" @click="markDone(d)">Ya lo presenté</UiButton>
+                  </div>
                 </div>
               </li>
             </ol>
@@ -482,7 +509,7 @@ const quarterMonths = ['ene – mar', 'abr – jun', 'jul – sep', 'oct – dic
 
           <UiCard class="rise annual-card" style="--i: 7" icon="ph:calendar-check" :title="`Resúmenes anuales ${data.year}`" subtitle="Se presentan a principios del año siguiente">
             <ul class="annual">
-              <li v-for="a in ANNUAL" :key="a.model" v-ctx="() => annualCtx(a)" class="an-row">
+              <li v-for="a in annual" :key="a.model" v-ctx="() => annualCtx(a)" class="an-row">
                 <span class="model-chip num">{{ a.model }}</span>
                 <span class="grow min0">
                   <span class="an-t">{{ a.label }}</span>
@@ -1051,6 +1078,31 @@ const quarterMonths = ['ene – mar', 'abr – jun', 'jul – sep', 'oct – dic
 .soon .t-sub {
   color: var(--warning);
   font-weight: 550;
+}
+
+.late .t-date {
+  border-color: color-mix(in srgb, var(--danger-solid) 45%, transparent);
+  background: var(--danger-soft);
+}
+
+.late .t-sub {
+  color: var(--danger);
+  font-weight: 550;
+}
+
+.t-note,
+.t-late {
+  margin-top: 8px;
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.t-late {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 .t-models {

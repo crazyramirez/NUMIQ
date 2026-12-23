@@ -11,7 +11,7 @@ export default defineEventHandler(async (event) => {
   const { email, r } = await readInput(event, schema)
   // Página a la que volver tras elegir la contraseña (una invitación pendiente): solo rutas de la app
   const back = r && /^\/(?![/\\])\S*$/.test(r) ? `&r=${encodeURIComponent(r)}` : ''
-  const ip = getRequestIP(event, { xForwardedFor: true }) ?? 'ip'
+  const ip = ipKey(event)
   rateLimit(`forgot:${ip}`, 8, 15 * 60_000)
   rateLimit(`forgot:${email}`, 3, 15 * 60_000, 'Ya te hemos enviado un enlace: revisa tu correo (también el spam)')
   const [user] = await useDb().select({ id: tables.users.id, email: tables.users.email, name: tables.users.name }).from(tables.users).where(eq(tables.users.email, email))

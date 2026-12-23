@@ -92,6 +92,7 @@ export async function salesEmailBody(company: Company, doc: SalesDoc, input: Pic
  */
 export async function sendSalesEmail(company: Company, userId: number | null, id: number, input: SalesEmailInput, site: string) {
   if (!mailEnabled()) throw createError({ statusCode: 503, statusMessage: mailMissingMessage() })
+  await assertCanSendMail(company.id, userId, input.to.length + input.cc.length)
 
   const { buffer, filename, doc } = await salesPdf(company, id)
   if (doc.status === 'draft' && !input.internal) throw createError({ statusCode: 409, statusMessage: 'Emite el documento antes de enviarlo' })

@@ -1,26 +1,59 @@
 <script setup lang="ts">
-const { toasts, dismiss } = useToast()
+const { toasts, dismiss, hold, resume } = useToast()
+const { confirm } = useConfirm()
 const icons = { success: 'ph:check-circle-fill', error: 'ph:warning-circle-fill', info: 'ph:info-fill' }
 const update = useAppUpdate()
+
+// En el escritorio el servidor está en el propio equipo: sin internet todo sigue funcionando
+const { desktop } = useDesktop()
+const online = useOnline()
+
+// Mientras se lee (ratón encima) o se recorre con el teclado, los avisos no se van
+const onEnter = (e: PointerEvent) => e.pointerType === 'mouse' && hold()
+const onFocus = (e: FocusEvent) => (e.target as HTMLElement).matches(':focus-visible') && hold()
+
+function close(id: number) {
+  dismiss(id)
+  resume()
+}
+
+async function applyUpdate() {
+  if (hasUnsavedChanges()) {
+    const ok = await confirm({
+      title: '¿Actualizar sin guardar?',
+      body: 'Hay cambios sin guardar en esta pantalla y se perderán al actualizar.',
+      confirmLabel: 'Actualizar',
+      danger: true,
+    })
+    if (!ok) return
+    discardUnsavedChanges()
+  }
+  update.apply()
+}
 </script>
 
 <template>
-  <div class="toasts" aria-live="polite" role="status">
+  <div class="toasts" aria-live="polite" role="status" @pointerenter="onEnter" @pointerleave="resume" @focusin="onFocus" @focusout="resume">
     <TransitionGroup name="toast">
-      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.tone">
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.tone" :role="t.tone === 'error' ? 'alert' : undefined">
         <Icon :name="icons[t.tone]" class="ic" aria-hidden="true" />
         <div class="grow">
           <p class="title">{{ t.title }}</p>
           <p v-if="t.body" class="body">{{ t.body }}</p>
         </div>
-        <button v-if="t.action" type="button" class="action" @click="t.action.run(); dismiss(t.id)">{{ t.action.label }}</button>
-        <button type="button" class="x" aria-label="Cerrar aviso" @click="dismiss(t.id)"><Icon name="ph:x" /></button>
+        <button v-if="t.action" type="button" class="action" @click="t.action.run(); close(t.id)">{{ t.action.label }}</button>
+        <button type="button" class="x" aria-label="Cerrar aviso" @click="close(t.id)"><Icon name="ph:x" /></button>
+      </div>
+      <!-- Sin red: se queda mientras dure -->
+      <div v-if="!online && !desktop" key="offline" class="toast update offline">
+        <Icon name="ph:wifi-slash-bold" class="ic" aria-hidden="true" />
+        <p class="title">Sin conexión: los cambios no se guardarán</p>
       </div>
       <!-- Versión nueva publicada: queda abajo, compacto, hasta que se actualice o se cierre -->
       <div v-if="update.visible.value" key="update" class="toast update">
         <Icon name="ph:arrow-clockwise-bold" class="ic" aria-hidden="true" />
         <p class="title">Nueva versión</p>
-        <button type="button" class="action" @click="update.apply()">Actualizar</button>
+        <button type="button" class="action" @click="applyUpdate">Actualizar</button>
         <button type="button" class="x" aria-label="Cerrar aviso" @click="update.dismiss()"><Icon name="ph:x" /></button>
       </div>
     </TransitionGroup>
@@ -86,9 +119,12 @@ const update = useAppUpdate()
 .x {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
-  opacity: 0.55;
+  flex-shrink: 0;
+  /* Zona de toque de 34 px sin agrandar el aviso */
+  width: 34px;
+  height: 34px;
+  margin: -6px;
+  opacity: 0.6;
   border-radius: var(--r-xs);
 }
 
@@ -113,6 +149,13 @@ const update = useAppUpdate()
 }
 
 :root[data-theme='dark'] .update .ic { color: var(--brand); }
+
+.update.offline {
+  padding-right: 14px;
+}
+
+.update.offline .ic { color: #fbbf24; }
+:root[data-theme='dark'] .update.offline .ic { color: var(--warning-solid); }
 
 .update .title {
   font-weight: 550;

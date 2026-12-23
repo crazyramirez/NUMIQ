@@ -91,8 +91,9 @@
 
   --text: #0d1117;
   --text-2: #3f4654;
-  --text-3: #626a79;
-  --text-4: #9aa1ae;
+  /* 3 y 4 son texto: contraste mínimo de 4,5:1 también sobre superficies activas (WCAG AA) */
+  --text-3: #555d6b;
+  --text-4: #646c7b;
   --text-inverse: #ffffff;
 
   --brand: #4f46e5;
@@ -180,12 +181,13 @@
 
   --text: #eef0f4;
   --text-2: #c2c7d1;
-  --text-3: #9098a7;
-  --text-4: #626a79;
+  --text-3: #a3abb9;
+  --text-4: #828a9a;
   --text-inverse: #0d1117;
 
-  --brand: #6366f1;
-  --brand-hover: #7477f5;
+  /* Fondo de botones con texto blanco (4,5:1); para texto sobre el fondo oscuro, --brand-text */
+  --brand: #5b5eec;
+  --brand-hover: #5558e6;
   --brand-text: #a5b4fc;
   --brand-soft: rgb(99 102 241 / 0.14);
   --brand-soft-2: rgb(99 102 241 / 0.22);
@@ -198,7 +200,7 @@
   --warning-solid: #f59e0b;
   --warning-soft: rgb(245 158 11 / 0.13);
   --danger: #f87171;
-  --danger-solid: #ef4444;
+  --danger-solid: #dc2626;
   --danger-soft: rgb(239 68 68 / 0.13);
   --info: #38bdf8;
   --info-solid: #0ea5e9;

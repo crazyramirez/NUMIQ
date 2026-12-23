@@ -47,20 +47,22 @@ const { confirm } = useConfirm()
 // Gestor: modo consulta (ve el documento, su PDF y sus datos; no emite, cobra, envía, vincula ni borra)
 const { verifactu, readOnly } = useMe()
 
-const [{ data: doc, refresh, error }, { data: company }, { data: design }] = await Promise.all([
+const [{ data: doc, refresh, error, status: docState }, { data: company, error: companyError, refresh: refreshCompany }, { data: design, error: designError, refresh: refreshDesign }] = await Promise.all([
   useFetch<Doc>(`/api/sales/${props.id}`),
   useFetch<Record<string, any>>('/api/companies/current'),
   useFetch<{ design: InvoiceDesign, logoUrl: string | null }>('/api/invoice-design'),
 ])
 
-if (error.value) throw createError({ statusCode: 404, statusMessage: 'Documento no encontrado', fatal: true })
+// Solo si de verdad no existe; con la red caída o un fallo del servidor se puede reintentar (abajo, en la plantilla)
+if (error.value?.statusCode === 404) throw createError({ statusCode: 404, statusMessage: 'Documento no encontrado', fatal: true })
+const reload = () => Promise.all([refresh(), companyError.value && refreshCompany(), designError.value && refreshDesign()])
 
 // Navegación con teclado: Flecha izquierda (anterior) y Flecha derecha (siguiente)
 useEventListener('keydown', (e: KeyboardEvent) => {
-  const target = e.target as HTMLElement | null
-  const isInput = target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
-  if (isInput) return
-  if (e.metaKey || e.ctrlKey || e.shiftKey) return
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+  if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
+  // Con un diálogo o un menú abierto, las flechas son suyas
+  if (document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"]')) return
 
   if (e.key === 'ArrowLeft' && doc.value?.prev) {
     e.preventDefault()
@@ -404,7 +406,7 @@ function paperCtx(): CtxSpec | null {
   if (edit && d.status === 'draft') main.push({ label: 'Emitir', icon: 'ph:seal-check', onClick: issue })
   if (canEdit.value) main.push({ label: 'Editar', icon: 'ph:pencil-simple', to: `${base.value}/${d.id}/editar` })
   if (edit && d.status !== 'draft') main.push({ label: alreadySent.value ? 'Reenviar por email…' : 'Enviar por email…', icon: alreadySent.value ? 'ph:arrow-clockwise' : 'ph:paper-plane-tilt', onClick: () => openSend() })
-  if (edit && !isQuote.value && isOpen.value) main.push({ label: 'Registrar cobro…', icon: 'ph:hand-coins', sub: `Pendiente ${eur(remaining.value)}`, onClick: () => openPayment() })
+  if (edit && !isQuote.value && isOpen.value) main.push({ label: remaining.value < 0 ? 'Registrar devolución…' : 'Registrar cobro…', icon: 'ph:hand-coins', sub: `${remaining.value < 0 ? 'Por devolver' : 'Pendiente'} ${eur(Math.abs(remaining.value))}`, onClick: () => openPayment() })
   if (edit && isQuote.value && !['invoiced', 'rejected', 'draft'].includes(d.status)) main.push({ label: 'Convertir en factura', icon: 'ph:receipt', onClick: convert })
   main.push(
     { label: 'Ver PDF', icon: 'ph:file-pdf', onClick: viewPdf },
@@ -580,8 +582,8 @@ const viewStyle = computed(() => ({ '--head-h': `${headSize.now}px` }))
             <div class="bar" role="progressbar" :aria-valuenow="Math.round(paidPct)" aria-valuemin="0" aria-valuemax="100" aria-label="Cobrado">
               <span :style="{ width: `${paidPct}%` }" />
             </div>
-            <div class="st-row"><span class="muted">Cobrado</span><span class="num">{{ eur(doc.paidTotal) }}</span></div>
-            <div v-if="remaining > 0" class="st-row"><span class="muted">Pendiente</span><strong class="num">{{ eur(remaining) }}</strong></div>
+            <div class="st-row"><span class="muted">{{ doc.total < 0 ? 'Devuelto' : 'Cobrado' }}</span><span class="num">{{ eur(doc.total < 0 ? Math.abs(doc.paidTotal) : doc.paidTotal) }}</span></div>
+            <div v-if="remaining" class="st-row"><span class="muted">{{ remaining < 0 ? 'Por devolver' : 'Pendiente' }}</span><strong class="num">{{ eur(Math.abs(remaining)) }}</strong></div>
           </template>
           <div v-if="doc.dueDate && doc.status !== 'paid'" class="st-due" :class="{ late: overdue }">
             <Icon :name="overdue ? 'ph:warning-circle-fill' : 'ph:calendar-blank'" />
@@ -710,6 +712,11 @@ const viewStyle = computed(() => ({ '--head-h': `${headSize.now}px` }))
     <SalesPaymentModal v-if="!readOnly && !isQuote && (isOpen || doc.status === 'paid')" v-model="paymentOpen" :document-id="doc.id" :remaining="round2(remaining + (editingPayment?.amount ?? 0))" :number="doc.number" :payment="editingPayment" @saved="refresh" />
     <SalesLinkModal v-if="canLink" v-model="linkOpen" :doc-id="doc.id" :is-quote="isQuote" :number="doc.number" @changed="linksChanged" />
     <SalesSendModal v-if="!readOnly && doc.status !== 'draft'" v-model="sendOpen" :doc="doc" :company-name="company.tradeName || company.legalName" :reminder="sendReminder" @sent="refresh" />
+  </div>
+  <div v-else-if="error || companyError" class="page">
+    <UiLoadError :title="`No hemos podido cargar ${doc ? 'los datos de la empresa' : 'el documento'}`" :error="error || companyError" :loading="docState === 'pending'" @retry="reload()">
+      <UiButton variant="ghost" icon="ph:arrow-left" @click="back()">Volver</UiButton>
+    </UiLoadError>
   </div>
 </template>
 
@@ -979,7 +986,7 @@ const viewStyle = computed(() => ({ '--head-h': `${headSize.now}px` }))
 }
 
 .vf-logo span {
-  color: var(--brand);
+  color: var(--brand-text);
 }
 
 .vf-text {

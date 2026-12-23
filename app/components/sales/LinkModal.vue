@@ -278,7 +278,7 @@ async function unlink(c: LinkCandidate) {
 }
 
 .c-num:hover {
-  color: var(--brand);
+  color: var(--brand-text);
   text-decoration: underline;
 }
 

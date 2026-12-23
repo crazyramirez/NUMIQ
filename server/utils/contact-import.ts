@@ -83,7 +83,7 @@ async function runContactImport(input: ContactImportInput, progress: (phase: Con
       read.push(...r.contacts)
     }
     catch (err) {
-      files.push({ name: f.name, kind: 'document', contacts: 0, note: null, error: err instanceof AiError ? err.message : 'No se pudo leer este archivo' })
+      files.push({ name: f.name, kind: 'document', contacts: 0, note: null, error: err instanceof AiError ? err.message : (err as { statusMessage?: string }).statusMessage ?? 'No se pudo leer este archivo' })
       if (!(err instanceof AiError)) console.error('[contact-import]', f.name, err)
     }
   }

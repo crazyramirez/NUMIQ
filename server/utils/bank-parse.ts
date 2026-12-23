@@ -60,13 +60,33 @@ export function ibanFromCcc(ccc: string) {
   return `ES${String(98 - mod).padStart(2, '0')}${ccc}`
 }
 
-export function parseNorma43(text: string): ParsedStatement {
-  const rows: BankRow[] = []
+/**
+ * Un extracto por cuenta: el archivo puede traer varias, cada una en su bloque de cabecera (11) a saldo
+ * final (33). Los bloques de una misma cuenta (un archivo por meses) se juntan.
+ */
+export function parseNorma43(text: string): ParsedStatement[] {
+  const statements: ParsedStatement[] = []
+  let rows: BankRow[] = []
   let iban: string | null = null
   let entity: string | null = null
   let holder: string | null = null
   let closingBalance: number | null = null
   let current: BankRow | null = null
+  const close = () => {
+    flush()
+    if (rows.length) {
+      const same = statements.find(s => s.iban === iban)
+      if (same) {
+        const lastDate = (list: BankRow[]) => list.reduce((m, r) => (r.date > m ? r.date : m), '')
+        // El saldo que vale es el del bloque más reciente
+        if (closingBalance != null && lastDate(rows) >= lastDate(same.rows)) same.closingBalance = closingBalance
+        same.rows.push(...rows)
+      }
+      else statements.push({ format: 'norma43', iban, bankName: entity ? BANKS[entity] ?? null : null, holder, rows, closingBalance })
+    }
+    rows = []
+    iban = entity = holder = closingBalance = null
+  }
   const extras: string[] = []
   const flush = () => {
     if (!current) return
@@ -84,7 +104,7 @@ export function parseNorma43(text: string): ParsedStatement {
     const line = raw.padEnd(80, ' ')
     const type = line.slice(0, 2)
     if (type === '11') {
-      flush()
+      close()
       entity = line.slice(2, 6)
       const office = line.slice(6, 10)
       const account = line.slice(10, 20)
@@ -117,8 +137,8 @@ export function parseNorma43(text: string): ParsedStatement {
       closingBalance = (line[58] === '1' ? -1 : 1) * n43Amount(line.slice(59, 73))
     }
   }
-  flush()
-  return { format: 'norma43', iban, bankName: entity ? BANKS[entity] ?? null : null, holder, rows, closingBalance }
+  close()
+  return statements
 }
 
 /** Cabeceras habituales de los extractos de los bancos españoles */

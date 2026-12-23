@@ -14,7 +14,7 @@ export default defineEventHandler(async (event) => {
   const [row] = await useDb().insert(tables.auditLog).values({
     companyId: company.id, userId: user.id, action: 'contact.merge', entity: 'contact', entityId: keepId,
     data: { undo, names: undo.merged.map(m => m.name) },
-    ip: getRequestIP(event, { xForwardedFor: true })?.slice(0, 45) ?? null,
+    ip: clientIp(event),
   }).$returningId()
   const m = undo.moved
   return { ok: true, undoId: row!.id, merged: undo.merged.length, moved: m.sales.length + m.expenses.length + m.recurrings.length }

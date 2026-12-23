@@ -8,7 +8,7 @@ import { migrate } from 'drizzle-orm/mysql2/migrator'
 import { eq } from 'drizzle-orm'
 
 const database = `numiq_test_import_${randomBytes(8).toString('hex')}`
-const target = { host: '127.0.0.1', port: 3308, user: 'root', password: '' }
+const target = { host: '127.0.0.1', port: Number(process.env.NUMIQ_TEST_DB_PORT || 3308), user: 'root', password: '' }
 const admin = await mysql.createConnection(target)
 let appDb, setup
 try {

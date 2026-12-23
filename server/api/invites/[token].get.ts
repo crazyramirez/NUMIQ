@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm'
 /** Datos públicos de una invitación (para la página de aceptación) */
 export default defineEventHandler(async (event) => {
   const token = getRouterParam(event, 'token') ?? ''
-  rateLimit(`invite-view:${getRequestIP(event, { xForwardedFor: true }) ?? 'ip'}`, 60, 15 * 60_000)
+  rateLimit(`invite-view:${ipKey(event)}`, 60, 15 * 60_000)
   const invite = token.length >= 20 ? await findInvite(token) : null
   if (!invite) throw createError({ statusCode: 404, statusMessage: 'Invitación no encontrada' })
   const db = useDb()

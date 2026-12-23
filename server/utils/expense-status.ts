@@ -1,21 +1,29 @@
 import { and, eq, inArray } from 'drizzle-orm'
 
 type PayMethod = 'transfer' | 'card' | 'cash' | 'direct_debit' | 'bizum' | 'other'
+type Tx = Parameters<Parameters<ReturnType<typeof useDb>['transaction']>[0]>[0]
+
+/** Estado de un gasto según lo pagado (también los abonos de proveedor, en negativo) */
+export function expensePayState(total: number, paidTotal: number, tolerance = 0): 'pending' | 'partial' | 'paid' {
+  const left = round2(Math.abs(total) - Math.abs(paidTotal))
+  if (left <= 0.005 || (left <= tolerance && Math.abs(paidTotal) >= Math.abs(total) * 0.95)) return 'paid'
+  return Math.abs(paidTotal) <= 0.005 ? 'pending' : 'partial'
+}
 
 /** Marca un gasto como pagado: registra el pago por lo pendiente */
 export async function payExpense(companyId: number, id: number, input: { date: string, method: PayMethod }) {
-  const db = useDb()
   const e = tables.expenses
-  const [row] = await db.select().from(e).where(and(eq(e.id, id), eq(e.companyId, companyId)))
-  if (!row) throw createError({ statusCode: 404, statusMessage: 'Gasto no encontrado' })
-  if (row.status === 'paid') return false
-  await db.transaction(async (tx) => {
+  return useDb().transaction(async (tx) => {
+    // Bloqueado antes de mirar lo pendiente: dos clics seguidos no anotan el pago dos veces
+    const [row] = await tx.select().from(e).where(and(eq(e.id, id), eq(e.companyId, companyId))).for('update')
+    if (!row) throw createError({ statusCode: 404, statusMessage: 'Gasto no encontrado' })
+    if (row.status === 'paid') return false
     await tx.insert(tables.payments).values({
       companyId, direction: 'out', expenseId: id, amount: round2(row.total - row.paidTotal), date: input.date, method: input.method,
     })
     await tx.update(e).set({ status: 'paid', paidTotal: row.total, paidAt: new Date(), paymentMethod: input.method }).where(eq(e.id, id))
+    return true
   })
-  return true
 }
 
 /**
@@ -24,20 +32,22 @@ export async function payExpense(companyId: number, id: number, input: { date: s
  */
 export async function unpayExpenses(companyId: number, ids: number[]) {
   if (!ids.length) return
-  const db = useDb()
-  await db.transaction(async (tx) => {
-    const paymentIds = (await tx.select({ id: tables.payments.id }).from(tables.payments)
-      .where(and(eq(tables.payments.companyId, companyId), inArray(tables.payments.expenseId, ids)))).map(p => p.id)
-    const bt = tables.bankTransactions
-    const unmatch = { status: 'pending' as const, expenseId: null, paymentId: null, ownsPayment: false, ignoreReason: null, matchedAt: null, matchedBy: null, suggestion: null }
-    await tx.update(bt).set(unmatch).where(and(eq(bt.companyId, companyId), inArray(bt.expenseId, ids)))
-    if (paymentIds.length) {
-      await tx.update(bt).set(unmatch).where(and(eq(bt.companyId, companyId), inArray(bt.paymentId, paymentIds)))
-      await tx.delete(tables.payments).where(inArray(tables.payments.id, paymentIds))
-    }
-    await tx.update(tables.expenses).set({ status: 'pending', paidTotal: 0, paidAt: null })
-      .where(and(eq(tables.expenses.companyId, companyId), inArray(tables.expenses.id, ids)))
-  })
+  await useDb().transaction(tx => clearExpensePayments(tx, companyId, ids))
+}
+
+/** Lo mismo dentro de una transacción ya abierta */
+export async function clearExpensePayments(tx: Tx, companyId: number, ids: number[]) {
+  const paymentIds = (await tx.select({ id: tables.payments.id }).from(tables.payments)
+    .where(and(eq(tables.payments.companyId, companyId), inArray(tables.payments.expenseId, ids)))).map(p => p.id)
+  const bt = tables.bankTransactions
+  const unmatch = { status: 'pending' as const, expenseId: null, paymentId: null, ownsPayment: false, ignoreReason: null, matchedAt: null, matchedBy: null, suggestion: null }
+  await tx.update(bt).set(unmatch).where(and(eq(bt.companyId, companyId), inArray(bt.expenseId, ids)))
+  if (paymentIds.length) {
+    await tx.update(bt).set(unmatch).where(and(eq(bt.companyId, companyId), inArray(bt.paymentId, paymentIds)))
+    await tx.delete(tables.payments).where(inArray(tables.payments.id, paymentIds))
+  }
+  await tx.update(tables.expenses).set({ status: 'pending', paidTotal: 0, paidAt: null })
+    .where(and(eq(tables.expenses.companyId, companyId), inArray(tables.expenses.id, ids)))
 }
 
 export type ExpenseBulkAction =
@@ -53,7 +63,7 @@ export async function bulkExpenseStatus(companyId: number, ids: number[], change
     .from(e).where(and(eq(e.companyId, companyId), inArray(e.id, ids)))
   const done: number[] = []
   const skipped: Array<{ id: number, number: string | null, reason: string }> = []
-  const today = toISODate(new Date())
+  const today = madridToday()
 
   if (change.action === 'pending') {
     const target = rows.filter(r => r.status !== 'pending')

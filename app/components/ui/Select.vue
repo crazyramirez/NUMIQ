@@ -27,11 +27,11 @@ const id = useId()
 <template>
   <div class="field" v-bind="rootAttrs">
     <label v-if="label" :for="id" class="label">{{ label }}<span v-if="required" class="req" aria-hidden="true">*</span></label>
-    <select :id="id" v-model="model" v-bind="fieldAttrs" class="control" :class="{ invalid: !!error }" :required="required" :aria-invalid="!!error || undefined">
+    <select :id="id" v-model="model" v-bind="fieldAttrs" class="control" :class="{ invalid: !!error }" :required="required" :aria-invalid="!!error || undefined" :aria-describedby="error || hint ? `${id}-d` : undefined">
       <option v-if="placeholder" :value="null" disabled>{{ placeholder }}</option>
       <option v-for="o in options" :key="String(o.value)" :value="o.value" :disabled="o.disabled">{{ o.label }}</option>
     </select>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <p v-else-if="hint" class="hint">{{ hint }}</p>
+    <p v-if="error" :id="`${id}-d`" class="error-text" role="alert">{{ error }}</p>
+    <p v-else-if="hint" :id="`${id}-d`" class="hint">{{ hint }}</p>
   </div>
 </template>

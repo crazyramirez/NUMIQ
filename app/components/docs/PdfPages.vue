@@ -9,7 +9,7 @@ const props = defineProps<{ data: ArrayBuffer, label?: string }>()
 const emit = defineEmits<{ loaded: [pages: number], page: [page: number], error: [] }>()
 const zoom = defineModel<number>('zoom', { default: 1 })
 
-if (import.meta.client && !pdfjsLib.GlobalWorkerOptions.workerSrc) pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
+usePdfWorker()
 
 const stage = ref<HTMLElement>()
 const wrap = ref<HTMLElement>()
@@ -58,7 +58,8 @@ async function load() {
     // pdf.js se queda con el búfer: se le pasa una copia para poder volver a abrir el mismo archivo
     const task = pdfjsLib.getDocument({
       data: new Uint8Array(props.data.slice(0)),
-      cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.4.299/cmaps/',
+      // Servidos por la propia app: funcionan sin internet y no se avisa a nadie de lo que se abre
+      cMapUrl: '/pdfjs/cmaps/',
       cMapPacked: true,
     })
     loadingTask = task

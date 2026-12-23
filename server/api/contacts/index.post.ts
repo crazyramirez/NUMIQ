@@ -13,6 +13,7 @@ export default defineEventHandler(async (event) => {
   const { company, user } = await requireCompany(event)
   const input = await readInput(event, contactInputSchema)
   const flags = await readInput(event, flagsSchema)
+  await assertExpenseCategory(company.id, input.defaultCategoryId, 'defaultCategoryId')
   const duplicate = await findContactDuplicate(company.id, input)
   if (duplicate && (duplicate.certain || !flags.allowDuplicate)) {
     if (!flags.useExisting) throw createError({ statusCode: 409, statusMessage: duplicate.label, data: { duplicate } })

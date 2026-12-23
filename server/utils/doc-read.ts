@@ -55,25 +55,32 @@ function decodeEntities(s: string) {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
     if (e[0] === '#') {
       const code = e[1] === 'x' || e[1] === 'X' ? Number.parseInt(e.slice(2), 16) : Number(e.slice(1))
-      return Number.isFinite(code) ? String.fromCodePoint(code) : m
+      return code <= 0x10FFFF ? String.fromCodePoint(code) : m
     }
     return ENTITIES[e.toLowerCase()] ?? m
   })
 }
 
-/** XML de un documento de texto (Word u OpenDocument) a texto plano conservando párrafos y tablas */
-function documentXmlToText(xml: string) {
+/** Texto que se aprovecha de un documento: unas mil páginas */
+const MAX_DOC_TEXT = 2_000_000
+
+/**
+ * XML de un documento de texto (Word u OpenDocument) a texto plano conservando párrafos y tablas. En tiempo
+ * proporcional al tamaño aunque el XML esté mal hecho a propósito (millones de «<» sin cerrar o de espacios).
+ */
+export function documentXmlToText(xml: string) {
   return decodeEntities(
     xml
       .replace(/<w:tab\/>|<text:tab\/>/g, '\t')
       .replace(/<w:br\/>|<text:line-break\/>/g, '\n')
       .replace(/<\/w:tc>|<\/table:table-cell>/g, ' | ')
       .replace(/<\/w:p>|<\/text:p>|<\/text:h>|<\/w:tr>|<\/table:table-row>/g, '\n')
-      .replace(/<[^>]+>/g, ''),
+      .replace(/<[^<>]*>/g, ''),
   )
-    .replace(/[ \t]+\n/g, '\n')
+    .split('\n').map(l => l.trimEnd()).join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+    .slice(0, MAX_DOC_TEXT)
 }
 
 export interface WordContent {
@@ -82,8 +89,30 @@ export interface WordContent {
   images: Array<{ name: string, data: Buffer, mime: string }>
 }
 
+const OFFICE_LIMITS = { files: 1000, totalBytes: 150 * 1024 * 1024 }
+
+/**
+ * Un Word o un Excel es un ZIP: antes de abrirlo se suma lo que ocupa por dentro según su índice. Unos KB
+ * pueden desplegar gigas y dejar el servidor sin memoria.
+ */
+export function assertOfficeZip(data: Buffer) {
+  let total = 0
+  let count = 0
+  unzipSync(new Uint8Array(data), {
+    filter: (f) => {
+      total += f.originalSize
+      // Un tamaño declarado de cero con contenido dentro solo sirve para esquivar la suma
+      if (++count > OFFICE_LIMITS.files || total > OFFICE_LIMITS.totalBytes || (!f.originalSize && f.size > 64)) {
+        throw createError({ statusCode: 413, statusMessage: 'El documento es demasiado grande por dentro: guárdalo con menos contenido o en PDF' })
+      }
+      return false
+    },
+  })
+}
+
 /** DOCX / ODT: texto del cuerpo, cabeceras y pies (donde suelen ir los datos fiscales) */
 export function readWordZip(data: Buffer, ext: string): WordContent {
+  assertOfficeZip(data)
   const files = unzipSync(new Uint8Array(data), {
     filter: f => f.originalSize < 40 * 1024 * 1024 && (/\.xml$/.test(f.name) || /^(word\/media|Pictures)\//.test(f.name)),
   })
@@ -132,6 +161,10 @@ export interface SheetData {
 }
 
 const MAX_SHEET_ROWS = 20_000
+/** Una sola celda en la última columna obligaría a crear miles de vacías por fila */
+const MAX_SHEET_COLS = 500
+/** Lo máximo que cabe en una celda de Excel; un CSV puede traer megas en una */
+const MAX_CELL_CHARS = 32_767
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
 
@@ -146,21 +179,23 @@ function cellValue(cell: XLSX.CellObject | undefined): SheetCell {
   if (!cell || cell.v == null || cell.t === 'e' || cell.t === 'z') return null
   if (cell.t === 'n' && typeof cell.v === 'number' && cell.z && XLSX.SSF.is_date(cell.z)) return excelSerialDate(cell.v)
   if (cell.t === 'd' && cell.v instanceof Date) return `${cell.v.getFullYear()}-${pad2(cell.v.getMonth() + 1)}-${pad2(cell.v.getDate())}`
-  if (typeof cell.v === 'string') return cell.v.trim() || null
+  if (typeof cell.v === 'string') return cell.v.trim().slice(0, MAX_CELL_CHARS) || null
   if (typeof cell.v === 'number' || typeof cell.v === 'boolean') return cell.v
   return null
 }
 
 /** Excel (xlsx, xls, ods) o CSV/TSV a filas. En CSV todo queda como texto (fechas y comas decimales españolas). */
 export function readSheets(data: Buffer, ext: string): SheetData[] {
-  const wb = ['csv', 'tsv', 'txt'].includes(ext)
-    ? XLSX.read(decodeText(data), { type: 'string', raw: true, dense: true, FS: ext === 'tsv' ? '\t' : undefined })
-    : XLSX.read(data, { type: 'buffer', cellNF: true, dense: true })
+  const plain = ['csv', 'tsv', 'txt'].includes(ext)
+  if (!plain && data.subarray(0, 2).toString('latin1') === 'PK') assertOfficeZip(data)
+  const wb = plain
+    ? XLSX.read(decodeText(data), { type: 'string', raw: true, dense: true, sheetRows: MAX_SHEET_ROWS, FS: ext === 'tsv' ? '\t' : undefined })
+    : XLSX.read(data, { type: 'buffer', cellNF: true, dense: true, sheetRows: MAX_SHEET_ROWS })
   return wb.SheetNames.map((name) => {
     const ws = wb.Sheets[name]!
     const dense = (ws['!data'] ?? []) as Array<Array<XLSX.CellObject | undefined> | undefined>
     const rows = dense.slice(0, MAX_SHEET_ROWS)
-      .map(r => Array.from(r ?? [], cellValue))
+      .map(r => Array.from({ length: Math.min(r?.length ?? 0, MAX_SHEET_COLS) }, (_, j) => cellValue(r![j])))
       .filter(r => r.some(c => c != null))
     return { name, rows }
   }).filter(s => s.rows.length)
@@ -177,38 +212,36 @@ export interface ZipEntry {
   sourceDate?: SourceFileDate
 }
 
-const ZIP_LIMITS = { files: 2000, fileBytes: 40 * 1024 * 1024, totalBytes: 600 * 1024 * 1024 }
+/** depth: cuántos ZIP dentro de otro se abren (el de un trimestre dentro del de un año, y uno más) */
+const ZIP_LIMITS = { files: 2000, fileBytes: 40 * 1024 * 1024, totalBytes: 600 * 1024 * 1024, depth: 2 }
+
+/** Lo que queda por descomprimir de un ZIP subido, contando los que lleva dentro */
+export interface ZipBudget { files: number, bytes: number }
 
 /**
  * Contenido de un ZIP con sus carpetas (las carpetas ayudan a clasificar: año, emitidas, recibidas…).
- * Se ignoran archivos de sistema y se corta ante ZIP bomba. Un ZIP dentro del ZIP se abre también.
+ * Se ignoran archivos de sistema y se corta ante ZIP bomba. Los ZIP de dentro se abren también, hasta
+ * dos niveles y con el mismo tope para todos: anidarlos no lo multiplica. Más adentro llegan sin abrir.
  */
-export function expandZip(data: Buffer, prefix = '', depth = 0): ZipEntry[] {
+export function expandZip(data: Buffer, prefix = '', depth = 0, budget: ZipBudget = { files: ZIP_LIMITS.files, bytes: ZIP_LIMITS.totalBytes }): ZipEntry[] {
   const dates = zipEntryDates(data)
-  let total = 0
-  let count = 0
-  let tooBig = false
   const files = unzipSync(new Uint8Array(data), {
     filter: (f) => {
       const base = f.name.split('/').pop() ?? ''
       if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/') || base.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(base)) return false
       if (f.originalSize > ZIP_LIMITS.fileBytes) return false
-      total += f.originalSize
-      count++
-      if (total > ZIP_LIMITS.totalBytes || count > ZIP_LIMITS.files) {
-        tooBig = true
-        return false
-      }
+      budget.bytes -= f.originalSize
+      budget.files--
+      if (budget.bytes < 0 || budget.files < 0) throw createError({ statusCode: 413, statusMessage: 'El ZIP es demasiado grande: máximo 2.000 archivos y 600 MB descomprimido' })
       return true
     },
   })
-  if (tooBig) throw createError({ statusCode: 413, statusMessage: 'El ZIP es demasiado grande: máximo 2.000 archivos y 600 MB descomprimido' })
   const out: ZipEntry[] = []
   for (const [name, bytes] of Object.entries(files)) {
     // Nombres de ZIP creados en Windows antiguos: CP437 mal decodificado; se deja tal cual si ya es legible
     const path = prefix + name
     const buf = Buffer.from(bytes)
-    if (depth < 1 && /\.zip$/i.test(name)) out.push(...expandZip(buf, `${path.replace(/\.zip$/i, '')}/`, depth + 1))
+    if (depth < ZIP_LIMITS.depth && /\.zip$/i.test(name)) out.push(...expandZip(buf, `${path.replace(/\.zip$/i, '')}/`, depth + 1, budget))
     else out.push({ path, data: buf, sourceDate: dates.get(name) })
   }
   return out

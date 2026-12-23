@@ -22,18 +22,21 @@ const loading = ref(false)
 const busy = ref<string | null>(null)
 let timer: ReturnType<typeof setTimeout> | undefined
 
+// Solo cuenta la última búsqueda: una lenta de antes (o de otro movimiento) no pisa a la nueva
+let seq = 0
 async function load() {
   if (!props.tx) return
+  const n = ++seq
   loading.value = true
   try {
     const r = await $fetch<{ items: Candidate[] }>(`/api/bank/transactions/${props.tx.id}/candidates`, { query: { q: q.value } })
-    items.value = r.items
+    if (n === seq) items.value = r.items
   }
   catch (err) {
-    toast.error('No se pudo buscar', errorMessage(err))
+    if (n === seq) toast.error('No se pudo buscar', errorMessage(err))
   }
   finally {
-    loading.value = false
+    if (n === seq) loading.value = false
   }
 }
 

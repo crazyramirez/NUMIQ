@@ -3,11 +3,11 @@ import type { ImportCatalogData, ImportContactData, ImportInvoiceData, ImportVau
 
 /** Progreso de la lectura y lo encontrado (resumen ligero de cada registro) */
 export default defineEventHandler(async (event) => {
-  const { company } = await requireCompany(event, 'advisor')
+  const { company, role } = await requireCompany(event, 'advisor')
   const id = idParam(event)
   let batch = await getBatch(company.id, id)
-  // Servidor reiniciado a mitad de lectura: se retoma
-  if (batch.status === 'processing' && !isBatchRunning(id)) {
+  // Servidor reiniciado a mitad de lectura: se retoma (el gestor solo mira, no gasta la IA de la empresa)
+  if (batch.status === 'processing' && !isBatchRunning(id) && role !== 'advisor') {
     void startBatch(company.id, id)
     batch = await getBatch(company.id, id)
   }

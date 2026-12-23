@@ -97,9 +97,10 @@ export async function quarterClose(company: Company, year: number, q: Quarter) {
     return f ? { id: f.id, status: f.status, csv: f.csv, filedAt: f.filedAt ? toISODate(f.filedAt) : null } : null
   }
   const models: CloseModel[] = [
-    { model: '303', name: 'IVA del trimestre', result: vat.result, nothing: false, filing: filingOf('303') },
+    // Exentos y recargo de equivalencia no presentan el 303 (si consta uno presentado, se sigue viendo)
+    ...(filesVat(company) || filingOf('303') ? [{ model: '303', name: 'IVA del trimestre', result: vat.result, nothing: false, filing: filingOf('303') }] : []),
     ...(irpf ? [{ model: '130', name: 'Pago a cuenta del IRPF', result: irpf.result, nothing: false, filing: filingOf('130') }] : []),
-    { model: '111', name: 'Retenciones a profesionales', result: wh.m111.result, nothing: wh.m111.result === 0 && wh.m111.recipients === 0, filing: filingOf('111') },
+    { model: '111', name: wh.m111.work.recipients ? 'Retenciones de nóminas y profesionales' : 'Retenciones a profesionales', result: wh.m111.result, nothing: wh.m111.result === 0 && wh.m111.recipients === 0, filing: filingOf('111') },
     { model: '115', name: 'Retención del alquiler', result: wh.m115.result, nothing: wh.m115.result === 0 && wh.m115.recipients === 0, filing: filingOf('115') },
   ]
 
@@ -138,7 +139,7 @@ export async function quarterClose(company: Company, year: number, q: Quarter) {
     from,
     to,
     dueDate: due,
-    closed: toISODate(new Date()) > to,
+    closed: madridToday() > to,
     checks,
     models,
     toPayTotal: round2(toPay.reduce((sum, m) => sum + m.result, 0)),

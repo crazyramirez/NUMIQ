@@ -108,8 +108,8 @@ const company = ref<{ paymentTermsDays: number, defaultIrpfRate: number } | null
 
 async function loadLists() {
   const [c, s, cat, items, comp] = await Promise.all([
-    $fetch<Contact[]>('/api/contacts', { query: { role: 'client', limit: 500 } }).catch(() => []),
-    $fetch<Contact[]>('/api/contacts', { query: { role: 'supplier', limit: 500 } }).catch(() => []),
+    $fetch<Contact[]>('/api/contacts', { query: { role: 'client' } }).catch(() => []),
+    $fetch<Contact[]>('/api/contacts', { query: { role: 'supplier' } }).catch(() => []),
     categories.value.length ? Promise.resolve(categories.value) : $fetch<Category[]>('/api/categories').catch(() => []),
     catalog.value.length ? Promise.resolve(catalog.value) : $fetch<CatalogItem[]>('/api/items').catch(() => []),
     company.value ? Promise.resolve(company.value) : $fetch<{ paymentTermsDays: number, defaultIrpfRate: number }>('/api/companies/current').catch(() => null),
@@ -154,8 +154,14 @@ interface Detail {
   }
 }
 
+const { mark, quiet, clear, beforeClose } = useDiscardGuard(open, () => form.value)
+
+// Cerrado o cambiado de recurrente mientras cargaba: lo que llegue tarde se descarta (n ≠ loadSeq)
+let loadSeq = 0
 watch([open, () => props.recurringId], async ([v]) => {
+  const n = ++loadSeq
   if (!v) return
+  clear()
   errors.value = {}
   more.value = false
   loading.value = true
@@ -163,6 +169,7 @@ watch([open, () => props.recurringId], async ([v]) => {
     const lists = loadLists()
     if (props.recurringId) {
       const d = await $fetch<Detail>(`/api/recurrings/${props.recurringId}`)
+      if (n !== loadSeq) return
       const t = d.template
       original.value = { startDate: d.startDate, nextDate: d.nextDate, frequency: d.frequency, interval: d.interval, status: d.status }
       form.value = {
@@ -203,13 +210,21 @@ watch([open, () => props.recurringId], async ([v]) => {
       more.value = !!(p.notes || p.customerReference)
     }
     await lists
+    // El cliente o proveedor ya elegido, aunque no venga en la lista
+    const target = isInvoice.value ? clients : suppliers
+    const list = await withContact(target.value, form.value.contactId)
+    if (n === loadSeq) target.value = list
   }
   catch (err) {
+    if (n !== loadSeq) return
     toast.error(errorMessage(err))
     open.value = false
   }
   finally {
-    loading.value = false
+    if (n === loadSeq) {
+      loading.value = false
+      if (open.value) mark()
+    }
   }
 }, { immediate: true })
 
@@ -269,9 +284,11 @@ async function guessDeductible() {
   const g = await $fetch<{ deductiblePct: number, vatDeductiblePct: number, source: 'supplier' | 'category' | 'default' }>('/api/expenses/deductible', {
     query: { supplierId: f.contactId ?? undefined, categoryId: f.categoryId ?? undefined },
   }).catch(() => null)
-  if (!g || n !== guessSeq) return
-  f.deductiblePct = g.deductiblePct
-  f.vatDeductiblePct = g.vatDeductiblePct
+  if (!g || n !== guessSeq || f !== form.value) return
+  quiet(() => {
+    f.deductiblePct = g.deductiblePct
+    f.vatDeductiblePct = g.vatDeductiblePct
+  })
   learned.value = g.source === 'supplier' ? contacts.value.find(c => c.id === f.contactId)?.name ?? null : null
 }
 watch(() => [form.value.contactId, form.value.categoryId], (now, before) => {
@@ -481,7 +498,7 @@ function onCreateContact(q: string) {
 }
 async function onContactCreated(id: number) {
   const role = isInvoice.value ? 'client' : 'supplier'
-  const list = await $fetch<Contact[]>('/api/contacts', { query: { role, limit: 500 } }).catch(() => null)
+  const list = await $fetch<Contact[]>('/api/contacts', { query: { role } }).catch(() => null)
   if (list) {
     if (role === 'client') clients.value = list
     else suppliers.value = list
@@ -491,7 +508,7 @@ async function onContactCreated(id: number) {
 </script>
 
 <template>
-  <UiModal v-model="open" :title="readOnly ? 'Recurrente' : isEdit ? 'Editar recurrente' : 'Nuevo recurrente'" :subtitle="isEdit ? undefined : 'Programa una vez: NUMIQ lo genera en cada fecha.'" size="xl">
+  <UiModal v-model="open" :title="readOnly ? 'Recurrente' : isEdit ? 'Editar recurrente' : 'Nuevo recurrente'" :subtitle="isEdit ? undefined : 'Programa una vez: NUMIQ lo genera en cada fecha.'" size="xl" :before-close="beforeClose">
     <div v-if="loading" class="loading">
       <div class="skeleton" style="height: 40px" />
       <div class="sk-grid">

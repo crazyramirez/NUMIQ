@@ -15,6 +15,17 @@ export function setAiScope(event: H3Event, companyId: number, userId: number) {
   event.context.aiScope = { companyId, userId }
 }
 
+/** Empresa y usuario de la petición en curso (null fuera de una) */
+export function currentAiScope(): Pick<AiScope, 'companyId' | 'userId'> {
+  try {
+    const s = useEvent().context.aiScope as { companyId: number, userId: number } | undefined
+    return { companyId: s?.companyId ?? null, userId: s?.userId ?? null }
+  }
+  catch {
+    return { companyId: null, userId: null }
+  }
+}
+
 function currentScope(): AiScope {
   try {
     const event = useEvent()

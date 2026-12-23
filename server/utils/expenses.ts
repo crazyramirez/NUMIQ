@@ -52,10 +52,19 @@ export function expenseTotals(input: Pick<ExpenseInput, 'taxLines' | 'irpfRate'>
   return { lines, taxBase, vatTotal, surchargeTotal, irpfTotal, total: round2(taxBase + vatTotal + surchargeTotal - irpfTotal) }
 }
 
+/** La categoría elegida ha de ser de la empresa: los ids llegan del navegador */
+export async function assertExpenseCategory(companyId: number, categoryId: number | null | undefined, field = 'categoryId') {
+  if (!categoryId) return
+  const [c] = await useDb().select({ id: tables.categories.id }).from(tables.categories)
+    .where(and(eq(tables.categories.id, categoryId), eq(tables.categories.companyId, companyId)))
+  if (!c) throw createError({ statusCode: 400, statusMessage: 'Categoría no encontrada', data: { field } })
+}
+
 /**
  * Crea o actualiza un gasto. Uno nuevo se compara antes con los ya registrados (número, proveedor, fecha,
  * importe y concepto) y no se guarda si ya está: 409 con `data.duplicate`. `checkDuplicates: false` solo
  * para quien ya lo ha comprobado a su manera (el banco: cada cargo es un pago distinto).
+ * Con la aprobación activada, lo que registra o cambia un miembro queda pendiente del visto bueno.
  */
 export async function saveExpense(companyId: number, userId: number, input: ExpenseInput, id?: number, opts: { checkDuplicates?: boolean } = {}) {
   return id ? saveExpenseLocked(companyId, userId, input, id) : withImportLock(companyId, () => saveExpenseLocked(companyId, userId, input, undefined, opts.checkDuplicates ?? true))
@@ -71,6 +80,8 @@ async function saveExpenseLocked(companyId: number, userId: number, input: Expen
     if (!c) throw createError({ statusCode: 400, statusMessage: 'Proveedor no encontrado' })
     supplier = contactSnapshot(c)
   }
+  await assertExpenseCategory(companyId, input.categoryId)
+  const waits = await needsApproval(companyId, userId)
   const t = expenseTotals(input)
   if (!id && checkDuplicates) {
     const duplicate = await findSavedImportDuplicate(companyId, { type: 'expense', kind: input.kind, party: supplier ?? input.newSupplier, number: input.number, issueDate: input.issueDate, total: t.total, description: input.description }, input.fileId, { certainOnly: !!input.allowDuplicate })
@@ -101,24 +112,28 @@ async function saveExpenseLocked(companyId: number, userId: number, input: Expen
     reverseCharge: input.reverseCharge,
     isInvestment: input.isInvestment,
     paymentMethod: input.paymentMethod ?? null,
-    status: input.paid ? 'paid' as const : 'pending' as const,
-    paidTotal: input.paid ? t.total : 0,
-    paidAt: input.paid ? new Date() : null,
     notes: input.notes ?? null,
   }
+  const today = madridToday()
   const expenseId = await db.transaction(async (tx) => {
     let expenseId = id
     if (expenseId) {
-      const [e] = await tx.select({ id: tables.expenses.id }).from(tables.expenses)
-        .where(and(eq(tables.expenses.id, expenseId), eq(tables.expenses.companyId, companyId)))
+      const [e] = await tx.select().from(tables.expenses)
+        .where(and(eq(tables.expenses.id, expenseId), eq(tables.expenses.companyId, companyId))).for('update')
       if (!e) throw createError({ statusCode: 404, statusMessage: 'Gasto no encontrado' })
+      await savePaidState(tx, e, { total: t.total, paid: input.paid, method: input.paymentMethod, today })
       // Guardarlo es darlo por revisado
-      await tx.update(tables.expenses).set({ ...values, reviewed: true, reviewNotes: null }).where(eq(tables.expenses.id, expenseId))
+      await tx.update(tables.expenses).set({ ...values, ...reapproval(waits, e, values), reviewed: true, reviewNotes: null }).where(eq(tables.expenses.id, expenseId))
       await tx.delete(tables.expenseTaxLines).where(eq(tables.expenseTaxLines.expenseId, expenseId))
     }
     else {
-      const [res] = await tx.insert(tables.expenses).values({ ...values, companyId, createdBy: userId, fileId: file?.id ?? null, aiConfidence: file ? input.aiConfidence ?? null : null }).$returningId()
+      const [res] = await tx.insert(tables.expenses).values({ ...values, status: input.paid ? 'paid' : 'pending', paidTotal: input.paid ? t.total : 0, paidAt: input.paid ? new Date() : null, companyId, createdBy: userId, fileId: file?.id ?? null, aiConfidence: file ? input.aiConfidence ?? null : null, approval: waits ? 'pending' : 'approved' }).$returningId()
       expenseId = res!.id
+      if (input.paid && t.total) {
+        await tx.insert(tables.payments).values({
+          companyId, direction: 'out', expenseId, amount: t.total, date: input.issueDate < today ? input.issueDate : today, method: input.paymentMethod ?? 'transfer',
+        })
+      }
     }
     await tx.insert(tables.expenseTaxLines).values(t.lines.map(l => ({ ...l, expenseId: expenseId! })))
     return expenseId!
@@ -127,6 +142,46 @@ async function saveExpenseLocked(companyId: number, userId: number, input: Expen
   // Dar por bueno un gasto de este proveedor resuelve las dudas de los demás suyos
   if (id && input.supplierId) await recheckExpenseReviews(companyId, { supplierId: input.supplierId })
   return expenseId
+}
+
+/**
+ * Pagos y estado de un gasto que se vuelve a guardar. Marcarlo como pagado anota lo que faltaba; quitar
+ * la marca borra sus pagos y suelta sus movimientos del banco. Si no cambia, sus pagos se respetan y el
+ * estado se recalcula con el total nuevo: cambiar una descripción no convierte en pendiente lo ya pagado.
+ */
+async function savePaidState(tx: Parameters<Parameters<ReturnType<typeof useDb>['transaction']>[0]>[0], e: typeof tables.expenses.$inferSelect, input: { total: number, paid: boolean, method: ExpenseInput['paymentMethod'], today: string }) {
+  const p = tables.payments
+  const wasPaid = e.status === 'paid'
+  if (!input.paid && wasPaid) return clearExpensePayments(tx, e.companyId, [e.id])
+  if (wasPaid && round2(e.total) === input.total) return
+  const rows = await tx.select({ id: p.id, amount: p.amount, bankAccountId: p.bankAccountId }).from(p)
+    .where(and(eq(p.companyId, e.companyId), eq(p.expenseId, e.id))).for('update')
+  let paidTotal = round2(rows.reduce((s, r) => s + r.amount, 0))
+  let status = expensePayState(input.total, paidTotal, MATCH_TOLERANCE)
+  if (input.paid && !wasPaid) {
+    const left = round2(input.total - paidTotal)
+    if (left) await tx.insert(p).values({ companyId: e.companyId, direction: 'out', expenseId: e.id, amount: left, date: input.today, method: input.method ?? e.paymentMethod ?? 'transfer' })
+    paidTotal = input.total
+    status = 'paid'
+  }
+  else if (wasPaid && !rows.length) {
+    // Pagado de antes sin el pago anotado: sigue pagado
+    paidTotal = input.total
+    status = 'paid'
+  }
+  else if (wasPaid && rows.length === 1 && !rows[0]!.bankAccountId && rows[0]!.amount !== input.total) {
+    // Un solo pago anotado a mano por el total: al corregir el importe, se corrige con él
+    if (paidTotal === e.total) {
+      await tx.update(p).set({ amount: input.total }).where(eq(p.id, rows[0]!.id))
+      paidTotal = input.total
+      status = 'paid'
+    }
+  }
+  else if (!rows.length) {
+    paidTotal = e.paidTotal
+    status = paidTotal ? expensePayState(input.total, paidTotal) : 'pending'
+  }
+  await tx.update(tables.expenses).set({ status, paidTotal, paidAt: status === 'paid' ? e.paidAt ?? new Date() : null }).where(eq(tables.expenses.id, e.id))
 }
 
 /**
@@ -143,7 +198,7 @@ export async function attachExpenseDocument(companyId: number, expenseId: number
   issueDate?: string | null
   taxLines?: ExpenseInput['taxLines'] | null
   irpfRate?: number | null
-}) {
+}, userId: number) {
   return withImportLock(companyId, async () => {
     const db = useDb()
     const [e] = await db.select().from(tables.expenses).where(and(eq(tables.expenses.id, expenseId), eq(tables.expenses.companyId, companyId)))
@@ -159,6 +214,8 @@ export async function attachExpenseDocument(companyId: number, expenseId: number
     const fromBank = !!e.notes?.startsWith('Creado desde el banco')
     const doc = fromBank && input.taxLines?.length ? expenseTotals({ taxLines: input.taxLines, irpfRate: input.irpfRate ?? 0 }) : null
     const fiscal = doc && Math.abs(doc.total - e.total) <= 0.01 ? doc : null
+    // El total no cambia aquí; el proveedor y el desglose, sí
+    const again = reapproval(await needsApproval(companyId, userId), e, { supplierId, taxBase: fiscal?.taxBase, vatTotal: fiscal?.vatTotal, irpfTotal: fiscal?.irpfTotal })
     await db.transaction(async (tx) => {
       await tx.update(tables.expenses).set({
         fileId: file.id,
@@ -166,6 +223,7 @@ export async function attachExpenseDocument(companyId: number, expenseId: number
         dueDate: e.dueDate ?? input.dueDate ?? null,
         supplierId,
         supplier: c ? contactSnapshot(c) : e.supplier,
+        ...again,
         ...(fiscal
           ? {
               issueDate: input.issueDate ?? e.issueDate,

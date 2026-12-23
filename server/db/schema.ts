@@ -4,6 +4,7 @@ import type { ExtractedDocument, ImportCatalogData, ImportContactData, ImportDup
 import type { RichDoc } from '../../shared/utils/rich'
 import type { SourceFileDate } from '../../shared/utils/source-date'
 import {
+  bigint,
   boolean,
   customType,
   date,
@@ -76,6 +77,8 @@ export const users = mysqlTable('users', {
    */
   lockMode: mysqlEnum('lock_mode', ['always', 'daily', 'off']).notNull().default('always'),
   emailVerifiedAt: datetime('email_verified_at'),
+  /** Las sesiones abiertas antes de este momento (ms) ya no valen: cambio de contraseña o «cerrar en los demás dispositivos» */
+  sessionsValidFrom: bigint('sessions_valid_from', { mode: 'number' }).notNull().default(0),
   lastLoginAt: datetime('last_login_at'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
@@ -389,6 +392,11 @@ export const salesDocuments = mysqlTable('sales_documents', {
   index('sales_contact_idx').on(t.contactId),
   uniqueIndex('sales_number_uq').on(t.companyId, t.seriesId, t.year, t.sequence),
   uniqueIndex('sales_token_uq').on(t.publicToken),
+  index('sales_number_idx').on(t.companyId, t.number),
+  index('sales_source_idx').on(t.sourceId),
+  index('sales_rectifies_idx').on(t.rectifiesId),
+  index('sales_recurring_idx').on(t.recurringId),
+  index('sales_file_idx').on(t.fileId),
 ])
 
 export const salesDocumentLines = mysqlTable('sales_document_lines', {
@@ -463,6 +471,8 @@ export const expenses = mysqlTable('expenses', {
   index('expenses_approval_idx').on(t.companyId, t.approval),
   index('expenses_supplier_idx').on(t.supplierId),
   index('expenses_category_idx').on(t.categoryId),
+  index('expenses_recurring_idx').on(t.recurringId),
+  index('expenses_file_idx').on(t.fileId),
 ])
 
 /** Desglose de IVA de un gasto (una factura puede llevar varios tipos) */
@@ -567,6 +577,9 @@ export const bankTransactions = mysqlTable('bank_transactions', {
   index('bank_tx_company_idx').on(t.companyId, t.status, t.date),
   index('bank_tx_account_idx').on(t.accountId, t.date),
   uniqueIndex('bank_tx_hash_uq').on(t.companyId, t.hash),
+  index('bank_tx_payment_idx').on(t.paymentId),
+  index('bank_tx_expense_idx').on(t.expenseId),
+  index('bank_tx_sale_idx').on(t.salesDocumentId),
 ])
 
 // ─── Recurrentes (cuotas, suscripciones, alquileres, nóminas…) ───────────────
@@ -812,6 +825,7 @@ export const files = mysqlTable('files', {
   index('files_sha_idx').on(t.companyId, t.sha256),
   index('files_period_idx').on(t.companyId, t.year, t.quarter),
   index('files_batch_idx').on(t.batchId),
+  index('files_linked_idx').on(t.companyId, t.linkedType, t.linkedId),
 ])
 
 /** Importación por lotes de facturas antiguas (PDF, DOCX, XLS, CSV, ZIP con carpetas), escaneos y correo */

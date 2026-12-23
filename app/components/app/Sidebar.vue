@@ -3,6 +3,7 @@ import type { MenuItem } from '~/components/ui/Menu.vue'
 
 const { me, companyName, switchCompany, readOnly } = useMe()
 const { clear } = useUserSession()
+const toast = useToast()
 const { mode: colorMode } = useTheme()
 const { collapsed, mini, navOpen } = useSidebar()
 const route = useRoute()
@@ -33,7 +34,14 @@ const companyItems = computed<MenuItem[]>(() => [
 ])
 
 async function logout() {
-  await $fetch('/api/auth/logout', { method: 'POST' })
+  try {
+    await $fetch('/api/auth/logout', { method: 'POST' })
+  }
+  catch (err) {
+    // La sesión sigue abierta en el servidor: que no parezca cerrada
+    toast.error('No se pudo cerrar la sesión', errorMessage(err))
+    return
+  }
   await clear()
   me.value = null
   await navigateTo('/login')

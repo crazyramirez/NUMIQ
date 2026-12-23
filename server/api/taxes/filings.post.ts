@@ -20,8 +20,12 @@ export default defineEventHandler(async (event) => {
   const input = await readInput(event, schema)
   const db = useDb()
   if (input.receiptFileId) {
-    const [f] = await db.select({ id: tables.files.id }).from(tables.files).where(and(eq(tables.files.id, input.receiptFileId), eq(tables.files.companyId, company.id)))
-    if (!f) throw createError({ statusCode: 400, statusMessage: 'Justificante no encontrado' })
+    const [f] = await db.select({ kind: tables.files.kind, linkedType: tables.files.linkedType, linkedId: tables.files.linkedId, filing: tables.taxFilings }).from(tables.files)
+      .leftJoin(tables.taxFilings, and(eq(tables.taxFilings.id, tables.files.linkedId), eq(tables.files.linkedType, 'tax_filing')))
+      .where(and(eq(tables.files.id, input.receiptFileId), eq(tables.files.companyId, company.id)))
+    // Del archivo y sin dueño (o ya de esta presentación): enlazarlo no se lo quita a una factura ni a otro modelo
+    const same = f?.filing?.companyId === company.id && f.filing.model === input.model && f.filing.year === input.year && f.filing.period === input.period
+    if (f?.kind !== 'vault' || (f.linkedId && !same)) throw createError({ statusCode: 400, statusMessage: 'Justificante no encontrado' })
   }
   const values = {
     status: input.status,

@@ -113,7 +113,7 @@ const feedForm = ref({ name: '', url: '', color: 'sky' as CalendarColor })
 const feedError = ref<string | null>(null)
 const adding = ref(false)
 function resetForm() {
-  feedForm.value = { name: '', url: '', color: (CALENDAR_COLORS.find(c => !props.feeds.some(f => f.color === c.key) && !['red', 'amber', 'brand'].includes(c.key))?.key ?? 'sky') as CalendarColor }
+  feedForm.value = { name: '', url: '', color: (CALENDAR_COLORS.find(c => !props.feeds.some(f => f.color === c.key) && !['red', 'teal', 'amber', 'brand'].includes(c.key))?.key ?? 'sky') as CalendarColor }
   feedError.value = null
 }
 

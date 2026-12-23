@@ -58,10 +58,13 @@ function defaults() {
   Object.keys(errors).forEach(k => (errors[k] = null))
 }
 
+const { mark, quiet, beforeClose } = useDiscardGuard(open, () => form)
+
 watch(open, (v) => {
   if (v) {
     view.value = 'edit'
     defaults()
+    mark()
   }
 })
 
@@ -122,7 +125,7 @@ const aiMessage = computed(() => ({
 }))
 
 watch(designData, () => {
-  if (open.value && !form.message) defaults()
+  if (open.value && !form.message) quiet(defaults)
 })
 
 const sizeLabel = (b: number) => (b > 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
@@ -154,13 +157,13 @@ async function send() {
 </script>
 
 <template>
-  <UiModal v-model="open" :title="reminder ? 'Enviar recordatorio de pago' : `Enviar ${label}`" :subtitle="doc.number ?? undefined" size="lg" side>
+  <UiModal v-model="open" :title="reminder ? 'Enviar recordatorio de pago' : `Enviar ${label}`" :subtitle="doc.number ?? undefined" size="lg" side :before-close="beforeClose">
     <div v-if="mail && !mail.configured" class="warn">
       <Icon name="ph:warning-circle-fill" />
       <div>
         <strong>El correo no está configurado</strong>
         <p v-if="desktop">Añade tu cuenta (Gmail con contraseña de aplicación u otro correo) en <NuxtLink to="/ajustes?s=correo" class="link">Ajustes → Correo</NuxtLink>.</p>
-        <p v-else>Añade GOOGLE_APP_EMAIL y GOOGLE_APP_PASSWORD (contraseña de aplicación de Gmail) en el archivo .env del servidor.</p>
+        <p v-else>Todavía no se pueden enviar correos desde NUMIQ: quien administra el servidor tiene que añadir la cuenta de envío. Mientras tanto, descarga el PDF y envíalo tú.</p>
       </div>
     </div>
     <UiSegmented v-model="view" :options="VIEWS" label="Redactar o ver el correo" class="views" />

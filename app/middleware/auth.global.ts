@@ -5,7 +5,7 @@ const OPEN = new Set(['/verificar', '/invitacion'])
 
 /** Sin sesión → login. Con sesión pero sin empresa → asistente de bienvenida. */
 export default defineNuxtRouteMiddleware(async (to) => {
-  const { loggedIn } = useUserSession()
+  const { loggedIn, clear } = useUserSession()
   // /p/:token → documento compartido con el cliente
   if (OPEN.has(to.path) || to.path.startsWith('/p/')) return
   if (GUEST.has(to.path)) {
@@ -25,8 +25,14 @@ export default defineNuxtRouteMiddleware(async (to) => {
     try {
       await refresh()
     }
-    catch {
-      return navigateTo('/login')
+    catch (err) {
+      // La cookie decía que había sesión y el servidor que no: se borra (si no, la entrada devolvería aquí sin fin)
+      if ((err as { statusCode?: number }).statusCode === 401) {
+        await clear().catch(() => null)
+        return navigateTo({ path: '/login', query: to.fullPath !== '/' ? { r: to.fullPath } : undefined })
+      }
+      // Sin conexión o servidor reiniciándose: la sesión sigue bien, se ofrece reintentar
+      return abortNavigation(createError({ statusCode: 503, statusMessage: 'No se puede conectar con NUMIQ', fatal: true }))
     }
   }
   if (!me.value?.company && to.path !== '/bienvenida') return navigateTo('/bienvenida')

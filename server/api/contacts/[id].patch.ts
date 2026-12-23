@@ -4,6 +4,7 @@ export default defineEventHandler(async (event) => {
   const { company, user } = await requireCompany(event)
   const id = idParam(event)
   const input = await readInput(event, contactInputSchema)
+  await assertExpenseCategory(company.id, input.defaultCategoryId, 'defaultCategoryId')
   // Dos fichas con el mismo NIF serían el mismo contacto partido en dos
   const duplicate = await findContactDuplicate(company.id, input, id)
   if (duplicate?.certain) throw createError({ statusCode: 409, statusMessage: duplicate.label, data: { field: 'nif', duplicate } })

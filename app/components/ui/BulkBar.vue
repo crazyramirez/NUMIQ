@@ -191,12 +191,12 @@ const cols = computed(() => Math.min(4, props.actions.length + (showAll.value ? 
 
 .bulk-btn.danger,
 .bulk-btn.danger :deep(svg) {
-  color: var(--danger-solid);
+  color: var(--danger);
 }
 
 .bulk-btn.danger:hover:not(:disabled) {
   background: var(--danger-soft);
-  color: var(--danger-solid);
+  color: var(--danger);
 }
 
 .bulk-x {

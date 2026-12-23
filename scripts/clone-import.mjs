@@ -36,6 +36,8 @@ try {
   console.log('════════════════════════════════════════════════════════════════════')
   console.log(`• Tablas restauradas : ${result.tablesRestored}`)
   console.log(`• Archivos en uploads: ${result.filesRestored}`)
+  if (result.filesFailed) console.log(`⚠ Sin escribir       : ${result.filesFailed} archivos (espacio en disco o permisos)`)
+  console.log('Reinicia la app: al arrancar aplica las actualizaciones que le falten a la copia.')
   console.log('Todos los datos, usuarios, contraseñas, documentos y archivos han')
   console.log('sido clonados idénticamente en este servidor.')
   console.log('════════════════════════════════════════════════════════════════════')

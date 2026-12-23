@@ -33,7 +33,7 @@ const range = computed(() => {
 const { data, status, refresh } = useFetch<CalendarResponse>('/api/calendar', { query: range, key: 'calendar', lazy: true, server: false })
 // Lo que viene (para el resumen y «Próximos»), independiente del mes que se mire
 const upcomingRange = computed(() => ({ from: today.value, to: shiftDays(today.value, 45) }))
-const { data: soon, refresh: refreshSoon } = useFetch<CalendarResponse>('/api/calendar', { query: upcomingRange, key: 'calendar-soon', lazy: true, server: false })
+const { data: soon, error: soonError, refresh: refreshSoon } = useFetch<CalendarResponse>('/api/calendar', { query: upcomingRange, key: 'calendar-soon', lazy: true, server: false })
 
 const loading = computed(() => status.value === 'pending')
 const firstLoad = computed(() => loading.value && !data.value)
@@ -159,11 +159,14 @@ const kpi = computed(() => {
 
 // Un plazo ya vencido sin presentar (en lo que se mira) manda sobre el siguiente
 const lateDeadline = computed(() => (data.value?.items ?? []).filter(i => i.layer === 'tax' && i.type === 'deadline' && i.status === 'overdue').at(-1))
-const nextDeadline = computed(() => lateDeadline.value ?? (soon.value?.items ?? []).find(i => i.layer === 'tax' && i.type === 'deadline' && i.status !== 'done'))
+const nextDeadline = computed(() => lateDeadline.value ?? (soon.value?.items ?? []).find(i => i.layer === 'tax' && i.type === 'deadline' && !!i.status && !settled(i)))
+// Sin datos aún (o si falla la carga) no se dice «Al día»: con Hacienda, mejor no tranquilizar en falso
+const taxReady = computed(() => !!soon.value)
+const taxFailed = computed(() => !soon.value && !!soonError.value)
 const deadlineDays = computed(() => (nextDeadline.value ? daysUntil(nextDeadline.value.date) : null))
 
 const upcoming = computed(() => soonItems.value
-  .filter(i => i.date >= today.value && i.status !== 'done' && i.layer !== 'holiday' && i.type !== 'window' && i.type !== 'issue' && i.type !== 'paid')
+  .filter(i => i.date >= today.value && !settled(i) && i.layer !== 'holiday' && i.type !== 'window' && i.type !== 'issue' && i.type !== 'paid')
   .slice(0, 8))
 
 // ─── Abrir, crear, mover ───
@@ -337,11 +340,19 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
         <p class="v num">{{ Math.round(kpi.outflow) > 0 ? '−' : '' }}{{ eur(kpi.outflow, false) }}</p>
         <p class="s">{{ kpi.outCount ? plural(kpi.outCount, 'pago previsto', 'pagos previstos') : 'Sin pagos previstos' }}</p>
       </div>
-      <button type="button" class="kpi kpi-tax" :class="{ hot: deadlineDays !== null && deadlineDays <= 5 }" :disabled="!nextDeadline" @click="nextDeadline && (onSelect(nextDeadline.date), openItem(nextDeadline))">
-        <p class="eyebrow"><span class="kdot" style="background: var(--cal-red)" /> Hacienda</p>
+      <button type="button" class="kpi kpi-tax" :class="{ hot: deadlineDays !== null && deadlineDays >= 0 && deadlineDays <= 5, late: deadlineDays !== null && deadlineDays < 0 }" :disabled="!nextDeadline" @click="nextDeadline && (onSelect(nextDeadline.date), openItem(nextDeadline))">
+        <p class="eyebrow"><span class="kdot" :style="{ background: calColor(nextDeadline?.color ?? 'teal') }" /> Hacienda</p>
         <template v-if="nextDeadline">
-          <p class="v num">{{ deadlineDays! < 0 ? 'Fuera de plazo' : deadlineDays === 0 ? 'Hoy' : deadlineDays === 1 ? 'Mañana' : `${deadlineDays} días` }}</p>
-          <p class="s">{{ nextDeadline.title.replace('Fin de plazo · ', '') }} · {{ dayMonth(nextDeadline.date) }}</p>
+          <p class="v num">{{ deadlineDays! < 0 ? 'Sin marcar' : deadlineDays === 0 ? 'Hoy' : deadlineDays === 1 ? 'Mañana' : `${deadlineDays} días` }}</p>
+          <p class="s">{{ nextDeadline.title.replace('Fin de plazo · ', '') }} · {{ deadlineDays! < 0 ? `acabó el ${dayMonth(nextDeadline.date)}` : dayMonth(nextDeadline.date) }}</p>
+        </template>
+        <template v-else-if="taxFailed">
+          <p class="v">—</p>
+          <p class="s">No se han podido cargar los plazos</p>
+        </template>
+        <template v-else-if="!taxReady">
+          <span class="skeleton" style="display: block; width: 60%; height: 26px; margin: 4px 0 8px" aria-hidden="true" />
+          <p class="s">Mirando los plazos…</p>
         </template>
         <template v-else>
           <p class="v">Al día</p>
@@ -509,7 +520,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
       </aside>
     </div>
 
-    <CalendarItemModal v-model="detailOpen" :item="detail" :can-edit="canEdit" @edit="edit" @toggle="toggleDone" />
+    <CalendarItemModal v-model="detailOpen" :item="detail" :can-edit="canEdit" @edit="edit" @toggle="toggleDone" @filed="reloadAll" />
     <CalendarEventModal v-model="editor.open" :event-id="editor.id" :date="editor.date" :time="editor.time" @saved="onSaved" @deleted="onSaved" />
     <CalendarConnectModal v-model="connect.open" :feeds="feeds" :initial-tab="connect.tab" @changed="reloadAll" />
   </div>
@@ -587,6 +598,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 }
 
 .kpi-tax {
+  --kt: var(--cal-teal);
   cursor: pointer;
   transition: border-color var(--t-fast), box-shadow var(--t-fast), transform var(--t-fast) var(--ease-out);
 }
@@ -596,17 +608,29 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 }
 
 .kpi-tax:not(:disabled):hover {
-  border-color: color-mix(in srgb, var(--cal-red) 35%, var(--border));
+  border-color: color-mix(in srgb, var(--kt) 35%, var(--border));
   box-shadow: var(--shadow-md);
   transform: translateY(-1px);
 }
 
 .kpi-tax.hot {
-  background: linear-gradient(160deg, color-mix(in srgb, var(--cal-red) 8%, var(--surface)), var(--surface) 70%);
-  border-color: color-mix(in srgb, var(--cal-red) 30%, var(--border));
+  --kt: var(--cal-orange);
+}
+
+.kpi-tax.late {
+  --kt: var(--cal-red);
+}
+
+.kpi-tax:is(.hot, .late) {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--kt) 8%, var(--surface)), var(--surface) 70%);
+  border-color: color-mix(in srgb, var(--kt) 30%, var(--border));
 }
 
 .kpi-tax.hot .v {
+  color: var(--warning);
+}
+
+.kpi-tax.late .v {
   color: var(--danger);
 }
 

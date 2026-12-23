@@ -35,8 +35,11 @@ const iconFor = (mime: string) =>
 
 const sizeLabel = (b: number) => (b > 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
 
+const MAX_FILES = 10
 async function upload(files: FileList | File[] | null | undefined) {
-  const list = [...(files ?? [])]
+  const picked = [...(files ?? [])]
+  // El servidor admite 10 por envío
+  const list = picked.slice(0, MAX_FILES)
   if (!list.length) return
   const tooBig = list.find(f => f.size > 10 * 1024 * 1024)
   if (tooBig) {
@@ -46,9 +49,11 @@ async function upload(files: FileList | File[] | null | undefined) {
   uploading.value = true
   try {
     const body = new FormData()
-    list.slice(0, 10).forEach(f => body.append('files', f))
+    list.forEach(f => body.append('files', f))
     await $fetch(`/api/sales/${props.docId}/attachments`, { method: 'POST', body })
     toast.success(list.length === 1 ? 'Documento adjuntado' : `${list.length} documentos adjuntados`)
+    const left = picked.length - list.length
+    if (left) toast.info(`${plural(left, 'documento', 'documentos')} sin adjuntar`, `Se suben de ${MAX_FILES} en ${MAX_FILES}: vuelve a añadir ${left === 1 ? 'el que falta' : 'los que faltan'}.`)
     emit('changed')
   }
   catch (err) {

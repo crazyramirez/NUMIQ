@@ -152,7 +152,7 @@ async function remove() {
     const unassignedCount = (res.unassignedSales ?? 0) + (res.unassignedExpenses ?? 0)
     toast.success(
       isClient.value ? 'Cliente eliminado' : 'Proveedor eliminado',
-      unassignedCount > 0 ? `Se han desasignado ${unassignedCount} documento(s) correctamente.` : c.value.name,
+      unassignedCount > 0 ? `${plural(unassignedCount, 'documento se queda', 'documentos se quedan')} sin ${isClient.value ? 'cliente' : 'proveedor'} asignado.` : c.value.name,
     )
     navigateTo(listHref.value)
   }

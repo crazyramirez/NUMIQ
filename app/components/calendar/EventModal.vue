@@ -53,18 +53,25 @@ const saving = ref(false)
 const errors = ref<Record<string, string>>({})
 const isEdit = computed(() => !!props.eventId)
 
-const contacts = ref<ComboOption[]>([])
+interface ContactRow { id: number, name: string, isClient: boolean, isSupplier: boolean, logoUrl?: string | null }
+const contactRows = ref<ContactRow[]>([])
+const contacts = computed<ComboOption[]>(() => contactRows.value.map(c => ({ value: c.id, label: c.name, sub: c.isClient && c.isSupplier ? 'Cliente y proveedor' : c.isClient ? 'Cliente' : 'Proveedor', image: c.logoUrl ?? null })))
 async function loadContacts() {
-  if (contacts.value.length) return
-  const list = await $fetch<Array<{ id: number, name: string, isClient: boolean, isSupplier: boolean, logoUrl?: string | null }>>('/api/contacts', { query: { limit: 500 } }).catch(() => [])
-  contacts.value = list.map(c => ({ value: c.id, label: c.name, sub: c.isClient && c.isSupplier ? 'Cliente y proveedor' : c.isClient ? 'Cliente' : 'Proveedor', image: c.logoUrl ?? null }))
+  if (contactRows.value.length) return
+  contactRows.value = await $fetch<ContactRow[]>('/api/contacts').catch(() => [])
 }
 
+const { mark, beforeClose } = useDiscardGuard(open, () => form.value)
+
+// Cerrado o cambiado de evento mientras cargaba: lo que llegue tarde se descarta (n ≠ loadSeq)
+let loadSeq = 0
 watch(open, async (v) => {
+  const n = ++loadSeq
+  loading.value = false
   if (!v) return
   errors.value = {}
   form.value = blank()
-  void loadContacts()
+  const lists = loadContacts()
   if (!props.eventId) {
     const d = props.date || todayISO()
     form.value.startDate = d
@@ -74,11 +81,13 @@ watch(open, async (v) => {
       form.value.startTime = props.time
       form.value.endTime = addHour(props.time)
     }
+    mark()
     return
   }
   loading.value = true
   try {
     const e = await $fetch<EventDto>(`/api/calendar/events/${props.eventId}`)
+    if (n !== loadSeq) return
     form.value = {
       kind: e.kind,
       title: e.title,
@@ -96,13 +105,17 @@ watch(open, async (v) => {
       notes: e.notes ?? '',
       contactId: e.contactId,
     }
+    mark()
+    // El contacto vinculado, aunque no venga en la lista
+    void lists.then(async () => (contactRows.value = await withContact(contactRows.value, e.contactId)))
   }
   catch (err) {
+    if (n !== loadSeq) return
     toast.error('No se pudo abrir el evento', errorMessage(err))
     open.value = false
   }
   finally {
-    loading.value = false
+    if (n === loadSeq) loading.value = false
   }
 })
 
@@ -233,7 +246,7 @@ async function remove() {
 </script>
 
 <template>
-  <UiModal v-model="open" :title="isEdit ? (isTask ? 'Editar tarea' : 'Editar evento') : (isTask ? 'Nueva tarea' : 'Nuevo evento')" size="md">
+  <UiModal v-model="open" :title="isEdit ? (isTask ? 'Editar tarea' : 'Editar evento') : (isTask ? 'Nueva tarea' : 'Nuevo evento')" size="md" :before-close="beforeClose">
     <div v-if="loading" class="ev-loading">
       <div class="skeleton" style="height: 36px" />
       <div class="skeleton" style="height: 44px" />

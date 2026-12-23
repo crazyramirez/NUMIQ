@@ -36,7 +36,7 @@ const base = computed(() => (isClient.value ? '/clientes' : '/proveedores'))
 const q = useQueryState('q', '', { debounce: 250 })
 const qDebounced = refDebounced(q, 250)
 const { period, range, label } = usePeriodQuery()
-const { data, status, refresh } = useFetch<ContactRow[]>('/api/contacts', {
+const { data, status, error: loadError, refresh } = useFetch<ContactRow[]>('/api/contacts', {
   key: `contacts-${props.role}`,
   query: computed(() => ({ role: props.role, q: qDebounced.value.trim() || undefined, from: range.value.from, to: range.value.to })),
   lazy: true,
@@ -107,7 +107,7 @@ async function removeContact(r: ContactRow) {
     const unassignedCount = (res.unassignedSales ?? 0) + (res.unassignedExpenses ?? 0)
     toast.success(
       isClient.value ? 'Cliente eliminado' : 'Proveedor eliminado',
-      unassignedCount > 0 ? `Se han desasignado ${unassignedCount} documento(s) correctamente.` : r.name,
+      unassignedCount > 0 ? `${plural(unassignedCount, 'documento se queda', 'documentos se quedan')} sin ${isClient.value ? 'cliente' : 'proveedor'} asignado.` : r.name,
     )
     refresh()
   }
@@ -224,7 +224,7 @@ const bulkActions = computed<BulkAction[]>(() => [
 ])
 
 const t = computed(() => isClient.value
-  ? { title: 'Clientes', sub: 'Quién te compra, cuánto te factura y quién te debe.', add: 'Nuevo cliente', amount: 'Facturado', emptyTitle: 'Aún no tienes clientes', emptyText: 'Añade tu primer cliente con su NIF y podrás facturarle en segundos.' }
+  ? { title: 'Clientes', sub: 'Quién te compra, cuánto le facturas y quién te debe.', add: 'Nuevo cliente', amount: 'Facturado', emptyTitle: 'Aún no tienes clientes', emptyText: 'Añade tu primer cliente con su NIF y podrás facturarle en segundos.' }
   : { title: 'Proveedores', sub: 'A quién compras y cuánto gastas con cada uno.', add: 'Nuevo proveedor', amount: 'Gastado', emptyTitle: 'Aún no tienes proveedores', emptyText: 'Se crean solos al registrar gastos, o puedes añadirlos ahora.' })
 
 useHead({ title: () => `${t.value.title} · NUMIQ` })
@@ -292,6 +292,8 @@ useHead({ title: () => `${t.value.title} · NUMIQ` })
           <div class="skeleton" style="width: 90px; height: 12px" />
         </div>
       </div>
+
+      <UiLoadError v-else-if="loadError && !data" bare :title="`No hemos podido cargar tus ${isClient ? 'clientes' : 'proveedores'}`" :error="loadError" @retry="refresh()" />
 
       <UiEmpty v-else-if="!rows.length && !q" :icon="isClient ? 'ph:users' : 'ph:storefront'" :title="t.emptyTitle" :text="t.emptyText">
         <div v-if="!readOnly" class="empty-actions">

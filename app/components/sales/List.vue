@@ -39,21 +39,21 @@ const debouncedQ = refDebounced(q, 250)
 // Por defecto, el año en curso: ‹ 2026 › cambia de año, trimestre o mes
 const { period, range, isAll } = usePeriodQuery()
 
-const { data: rows, status: loadState, refresh: refreshList } = useFetch<Row[]>('/api/sales', {
-  query: computed(() => ({ kind: props.kind, status: status.value, q: debouncedQ.value || undefined, from: range.value.from, to: range.value.to })),
+const { data: rows, status: loadState, error: loadError, refresh: refreshList } = useFetch<Row[]>('/api/sales', {
+  query: computed(() => ({ kind: props.kind, status: status.value, q: debouncedQ.value || undefined, from: range.value.from, to: range.value.to, limit: LIST_LIMIT })),
   lazy: true,
 })
 
 // Contadores de las pestañas: sobre el periodo, sin el filtro de estado
 const { data: all, refresh: refreshCounts } = useFetch<Row[]>('/api/sales', {
-  query: computed(() => ({ kind: props.kind, q: debouncedQ.value || undefined, from: range.value.from, to: range.value.to })),
+  query: computed(() => ({ kind: props.kind, q: debouncedQ.value || undefined, from: range.value.from, to: range.value.to, limit: LIST_LIMIT })),
   lazy: true,
   key: `sales-counts-${props.kind}`,
 })
 
 // Facturas por cobrar de años anteriores: aviso con enlace a todos los años (los presupuestos no avisan: su estado ya lo dice)
 const { data: openAll, refresh: refreshOpen } = useFetch<Row[]>('/api/sales', {
-  query: computed(() => ({ kind: props.kind, status: 'open' })),
+  query: computed(() => ({ kind: props.kind, status: 'open', limit: LIST_LIMIT })),
   lazy: true,
   server: false,
   immediate: props.kind !== 'quote',
@@ -514,6 +514,8 @@ const bulkActions = computed<BulkAction[]>(() => [
 
     <UiPeriodNote v-if="elsewhere" :text="elsewhere.text" :amount="elsewhere.amount" action="Ver todas" @show="showElsewhere" />
 
+    <UiLimitNote :count="Math.max(all?.length ?? 0, rows?.length ?? 0)" />
+
     <div class="toolbar">
       <UiSegmented v-model="status" :options="tabs" label="Estado" />
       <div class="tools-right">
@@ -538,6 +540,8 @@ const bulkActions = computed<BulkAction[]>(() => [
       <div v-if="loadState === 'pending' && !rows" class="sk">
         <div v-for="i in 6" :key="i" class="sk-row"><span class="skeleton" style="width: 14%" /><span class="skeleton" style="width: 30%" /><span class="skeleton" style="width: 12%" /><span class="skeleton" style="width: 10%" /></div>
       </div>
+
+      <UiLoadError v-else-if="loadError && !rows" bare :title="`No hemos podido cargar ${isQuote ? 'los presupuestos' : 'las facturas'}`" :error="loadError" @retry="refresh()" />
 
       <UiEmpty
         v-else-if="!rows?.length"

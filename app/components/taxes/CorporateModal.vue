@@ -6,6 +6,7 @@ interface Settings {
   patrimonial: boolean
   method: 'cuota' | 'base'
   lastQuota: number | null
+  quotas: Record<string, number>
   pendingLosses: number
 }
 
@@ -16,11 +17,18 @@ const open = defineModel<boolean>({ default: false })
 const toast = useToast()
 const formId = useId()
 const form = ref<Settings>({ ...props.settings })
+// En abril el 202 se calcula con el impuesto de hace dos años (el del anterior se presenta en julio); en octubre y diciembre, con el del año anterior
+const years = computed(() => ({ april: String(props.year - 2), rest: String(props.year - 1) }))
+const quotaOf = (y: string) => props.settings.quotas[y] ?? null
+const quota = ref<{ april: number | null, rest: number | null }>({ april: null, rest: null })
 const saving = ref(false)
 
 watch(open, (v) => {
-  if (v) form.value = { ...props.settings }
-})
+  if (!v) return
+  form.value = { ...props.settings }
+  // La cuota única que se guardaba antes vale de punto de partida para las dos
+  quota.value = { april: quotaOf(years.value.april) ?? props.settings.lastQuota, rest: quotaOf(years.value.rest) ?? props.settings.lastQuota }
+}, { immediate: true })
 
 const SIZE: Record<'micro' | 'erd' | 'general', string> = {
   micro: 'Microempresa',
@@ -42,10 +50,13 @@ const methodModel = computed({ get: () => form.value.method, set: v => (form.val
 
 async function save() {
   saving.value = true
+  const quotas = Object.fromEntries(Object.entries(props.settings.quotas).filter(([y]) => y !== years.value.april && y !== years.value.rest))
+  if (quota.value.april != null) quotas[years.value.april] = Math.max(0, quota.value.april)
+  if (quota.value.rest != null) quotas[years.value.rest] = Math.max(0, quota.value.rest)
   try {
     await $fetch('/api/taxes/corporate', {
       method: 'PUT',
-      body: { ...form.value, lastQuota: form.value.lastQuota == null ? null : Math.max(0, form.value.lastQuota), pendingLosses: Math.max(0, form.value.pendingLosses ?? 0) },
+      body: { ...form.value, quotas, lastQuota: quota.value.rest ?? quota.value.april, pendingLosses: Math.max(0, form.value.pendingLosses ?? 0) },
     })
     toast.success('Datos de Sociedades guardados')
     emit('saved')
@@ -75,20 +86,18 @@ async function save() {
         <UiSegmented v-model="methodModel" :options="methodOptions" label="Modalidad del pago fraccionado" />
         <p class="hint">
           {{ form.method === 'cuota'
-            ? 'La habitual: el 18 % de la cuota de tu último Impuesto sobre Sociedades, igual en los tres pagos.'
+            ? 'La habitual: el 18 % de la cuota de tu último Impuesto sobre Sociedades presentado.'
             : 'El porcentaje sobre lo que ganas este año (5/7 de tu tipo). Conviene si este año ganas menos que el anterior; hay que pedirla en el censo (036) en febrero.' }}
         </p>
       </div>
 
-      <UiInput
-        v-if="form.method === 'cuota'"
-        v-model="form.lastQuota"
-        numeric
-        suffix="€"
-        label="Cuota de tu último Impuesto sobre Sociedades"
-        placeholder="Sin indicar"
-        hint="Del último modelo 200 presentado: cuota íntegra menos deducciones, bonificaciones, retenciones e ingresos a cuenta. Si no tuviste beneficios, 0."
-      />
+      <div v-if="form.method === 'cuota'" class="stack gap-3">
+        <div class="form-grid">
+          <UiInput v-model="quota.april" class="c-6" numeric suffix="€" :label="`Cuota del impuesto de ${years.april}`" placeholder="Sin indicar" :hint="`Para el pago de abril de ${year}`" />
+          <UiInput v-model="quota.rest" class="c-6" numeric suffix="€" :label="`Cuota del impuesto de ${years.rest}`" placeholder="Sin indicar" :hint="`Para octubre y diciembre de ${year}`" />
+        </div>
+        <p class="hint">De cada modelo 200: cuota íntegra menos deducciones, bonificaciones, retenciones e ingresos a cuenta. Si ese año no tuviste beneficios, pon 0 y NUMIQ dejará de avisarte de esos pagos.</p>
+      </div>
 
       <UiInput
         v-model="form.pendingLosses"

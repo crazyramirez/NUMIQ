@@ -20,5 +20,6 @@ export default defineEventHandler(async (event) => {
     const best = candidates.find(c => !c.linked && !c.linkedTo && c.score >= 75)
     return { candidates: best && !candidates.some(c => c.linked) ? [best] : [], reviewed: false, aiError: null }
   }
+  if (input.ai && !input.q) limitAi()
   return linkCandidates(company.id, id, { q: input.q, ai: input.ai && !input.q })
 })

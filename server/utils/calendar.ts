@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto'
 import type { H3Event } from 'h3'
 import { and, eq, gte, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { CalendarItem, CalendarLayer, EventRepeat } from '../../shared/utils/calendar'
-import type { FiscalDeadline, Quarter } from '../../shared/utils/fiscal'
+import type { CalendarColor, CalendarItem, CalendarLayer, EventRepeat } from '../../shared/utils/calendar'
+import type { DeadlineState, DeadlineStatus } from './deadlines'
 
 /**
  * Calendario de una empresa: todo lo que tiene fecha (facturas, gastos, plazos de Hacienda,
@@ -73,16 +73,6 @@ export function eventDto(e: CalendarEvent) {
 }
 
 const name = (snap: { name?: string | null } | null | undefined, fallback: string | null | undefined, empty: string) => snap?.name || fallback || empty
-
-/** Periodo de un plazo (3T 2026, 2025, 1P 2026) → clave de tax_filings */
-export function filingKey(period: string) {
-  const m = /^([1-4])T (\d{4})$/.exec(period)
-  return {
-    quarter: m ? Number(m[1]) : null,
-    period: m ? `${m[1]}T` : period.length === 4 ? '0A' : period.slice(0, 2),
-    year: m ? Number(m[2]) : Number(period.slice(-4)),
-  }
-}
 
 export interface CalendarOptions {
   layers?: CalendarLayer[]
@@ -199,37 +189,7 @@ export async function calendarItems(company: Company, from: string, to: string, 
       const kind = company.kind === 'sociedad' ? 'sociedad' : 'autonomo'
       const years = new Set([Number(from.slice(0, 4)), Number(to.slice(0, 4)), Number(to.slice(0, 4)) + 1])
       const list = [...years].flatMap(y => deadlinesForYear(y, kind)).filter(d => d.end >= from && d.start <= to)
-      if (!list.length) return
-      const filings = await db.select({ model: tables.taxFilings.model, year: tables.taxFilings.year, period: tables.taxFilings.period, status: tables.taxFilings.status, result: tables.taxFilings.result })
-        .from(tables.taxFilings).where(eq(tables.taxFilings.companyId, company.id))
-      const required = await Promise.all(list.map(d => requiredModels(company, d)))
-      list.forEach((d, i) => {
-        const k = filingKey(d.period)
-        const filed = (m: string) => filings.some(f => f.model === m && f.year === k.year && f.period === k.period && (f.status === 'filed' || f.status === 'paid'))
-        const done = d.models.filter(filed)
-        // Lo presentado cuenta aunque no tocara; lo que no aplica (sin retenciones, módulos…) no se pide
-        const must = [...new Set([...required[i]!, ...done])]
-        const pending = must.filter(m => !done.includes(m))
-        const skipped = d.models.filter(m => !must.includes(m))
-        const result = round2(filings.filter(f => d.models.includes(f.model) && f.year === k.year && f.period === k.period).reduce((s, f) => s + Math.max(0, f.result), 0))
-        // La Renta se presenta fuera de NUMIQ: solo se recuerda el plazo, nunca sale como presentada o fuera de plazo
-        const reminder = d.models.every(m => UNTRACKED.has(m)) && !done.length
-        const status = reminder ? (d.end < today ? null : d.end === today ? 'today' : 'pending') : !pending.length ? 'done' : d.end < today ? 'overdue' : d.end === today ? 'today' : 'pending'
-        const to_ = k.quarter ? `/impuestos/cerrar?anio=${k.year}&t=${k.quarter}` : '/impuestos'
-        const names = (list: string[]) => list.map(m => (MODEL_NAMES[m] ? `${m} ${MODEL_NAMES[m]}` : m)).join(' · ')
-        const notes = [
-          `Plazo: del ${fdateEs(d.start)} al ${fdateEs(d.end)}.`,
-          reminder ? `${names(d.models)}: se presenta en Renta Web de la AEAT.` : must.length ? `Te toca: ${names(must)}.` : 'No tienes nada que presentar en este plazo.',
-          done.length ? `Presentados: ${done.join(', ')}.` : '',
-          pending.length && done.length ? `Por presentar: ${pending.join(', ')}.` : '',
-          skipped.length && must.length ? `Sin nada que declarar: ${skipped.join(', ')}.` : '',
-        ].filter(Boolean).join('\n')
-        const subtitle = `${reminder ? `Modelo ${d.models.join(', ')}` : must.length ? `Modelos ${must.join(', ')}` : 'Nada que presentar'} · ${d.period}`
-        if (d.end >= from && d.end <= to) {
-          out.push({ id: `tax-${d.period}-${d.models.join('')}`, layer: 'tax', type: 'deadline', title: `Fin de plazo · ${d.title}`, subtitle, date: d.end, amount: result || null, flow: result ? 'out' : null, status, color: 'red', icon: 'ph:bank', to: to_, notes })
-        }
-        out.push({ id: `taxw-${d.period}-${d.models.join('')}`, layer: 'tax', type: 'window', title: `Plazo ${d.title}`, subtitle, date: d.start, endDate: d.end, status, color: 'red', icon: 'ph:calendar-dots', to: to_, notes })
-      })
+      for (const d of await deadlineStates(company, list, today)) out.push(...deadlineItems(d, from, to, today))
     })())
   }
 
@@ -331,34 +291,45 @@ export function expandEvent(ev: CalendarEvent, from: string, to: string, today: 
   })
 }
 
-/**
- * Modelos de un plazo que de verdad hay que presentar, con los criterios de «Cerrar trimestre»:
- * 111 y 115 solo con retenciones, 130 no en módulos ni sociedades, 202 solo si sale a ingresar,
- * 190 y 180 si hubo retenciones en el año y 347 si alguien pasa de 3.005,06 €.
- */
-/** Modelos que NUMIQ no calcula ni deja marcar como presentados */
-const UNTRACKED = new Set(['100'])
+/** Color según la urgencia: Hacienda tiene el suyo y el rojo queda solo para lo que se ha pasado de plazo */
+const DEADLINE_COLOR: Record<DeadlineStatus, CalendarColor> = { none: 'slate', done: 'teal', past: 'slate', reminder: 'teal', pending: 'teal', today: 'orange', overdue: 'red' }
 
-async function requiredModels(company: Company, d: FiscalDeadline): Promise<string[]> {
-  const k = filingKey(d.period)
-  if (k.quarter) {
-    const { from, to } = quarterRange(k.year, k.quarter as Quarter)
-    const wh = await withholdings(company.id, from, to)
-    const has = (w: { result: number, recipients: number }) => w.recipients > 0 || w.result !== 0
-    return d.models.filter(m => (m === '111' ? has(wh.m111) : m === '115' ? has(wh.m115) : m === '130' ? company.kind !== 'sociedad' && company.taxRegime !== 'modulos' : true))
+/** Un plazo de Hacienda en el calendario: su último día y, mientras haya algo que presentar, la franja del plazo */
+function deadlineItems(d: DeadlineState, from: string, to: string, today: string): CalendarItem[] {
+  const names = (list: string[]) => list.map(m => (MODEL_NAMES[m] ? `${m} ${MODEL_NAMES[m]}` : m)).join(' · ')
+  const reminder = d.status === 'reminder'
+  const over = d.end < today
+  const notes = [
+    `Plazo: del ${fdateEs(d.start)} al ${fdateEs(d.end)}.`,
+    reminder ? `${names(d.models)}: se presenta en Renta Web de la AEAT.` : d.required.length ? `Te toca: ${names(d.required)}.` : d.needsQuota ? '' : 'No tienes nada que presentar en este plazo.',
+    d.needsQuota ? 'NUMIQ no puede saber si te toca este pago fraccionado: indica la cuota de tu último Impuesto sobre Sociedades en Impuestos → Impuesto sobre Sociedades → Ajustes.' : '',
+    d.done.length ? `Presentados: ${d.done.join(', ')}.` : '',
+    d.pending.length && d.done.length ? `Por presentar: ${d.pending.join(', ')}.` : '',
+    d.skipped.length && d.required.length ? `Sin nada que declarar: ${d.skipped.join(', ')}.` : '',
+    d.status === 'overdue' ? 'El plazo ha terminado y en NUMIQ no consta como presentado. Si ya lo presentaste, márcalo y dejará de avisar.' : '',
+    d.status === 'past' ? 'Este plazo acabó antes de que empezaras con NUMIQ. Si quieres tenerlo aquí, márcalo como presentado.' : '',
+  ].filter(Boolean).join('\n')
+  // La Renta se presenta fuera de NUMIQ: pasado el plazo no se dice nada
+  const status: CalendarItem['status'] = d.status === 'past' ? null : d.status === 'reminder' ? (over ? null : d.end === today ? 'today' : 'pending') : d.status
+  const base = {
+    layer: 'tax' as const,
+    subtitle: `${reminder ? `Modelo ${d.models.join(', ')}` : d.required.length ? `${d.required.length === 1 ? 'Modelo' : 'Modelos'} ${d.required.join(', ')}` : d.needsQuota ? 'Falta tu última cuota para saber si te toca' : 'Nada que presentar'} · ${d.period}`,
+    status,
+    to: d.quarter ? `/impuestos/cerrar?anio=${d.year}&t=${d.quarter}` : `/impuestos?anio=${d.year}`,
+    notes,
+    windowStart: d.start,
+    filing: d.pending.length ? { year: d.year, period: d.filingPeriod, models: d.pending } : null,
   }
-  if (d.models.includes('202')) {
-    const n = Number(k.period.slice(0, 1))
-    const est = await corporateEstimate(company, k.year)
-    return (est.payments[n - 1]?.amount ?? 0) > 0 ? ['202'] : []
+  const key = `${d.period}-${d.models.join('')}`
+  const items: CalendarItem[] = []
+  if (d.end >= from && d.end <= to) {
+    items.push({ ...base, id: `tax-${key}`, type: 'deadline', title: `Fin de plazo · ${d.title}`, date: d.end, amount: d.amount, flow: d.amount ? 'out' : null, color: DEADLINE_COLOR[d.status], icon: 'ph:bank' })
   }
-  if (d.models.every(m => UNTRACKED.has(m))) return []
-  if (d.models.includes('347')) return (await model347(company.id, k.year)).length ? ['347'] : []
-  if (d.models.includes('390')) {
-    const wh = await withholdings(company.id, `${k.year}-01-01`, `${k.year}-12-31`)
-    return d.models.filter(m => (m === '190' ? wh.m111.recipients > 0 : m === '180' ? wh.m115.recipients > 0 : true))
+  // La franja acompaña mientras el plazo cuenta. Si no toca nada o ya terminó, basta con el último día
+  if (d.status !== 'none' && !over) {
+    items.push({ ...base, id: `taxw-${key}`, type: 'window', title: `Plazo ${d.title}`, date: d.start, endDate: d.end, color: 'teal', icon: 'ph:calendar-dots' })
   }
-  return d.models
+  return items
 }
 
 const fdateEs = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', timeZone: 'UTC' })

@@ -4,7 +4,13 @@ import type { CtxSpec } from '~/composables/useContextMenu'
 const { mini } = useSidebar()
 const route = useRoute()
 const router = useRouter()
-const { open: openScan } = useScan()
+const { state: scanState, open: openScan } = useScan()
+
+// El escaneo se carga la primera vez que se abre; después se queda montado
+const scanMounted = ref(false)
+watch(() => scanState.value.open, (v) => {
+  if (v) scanMounted.value = true
+}, { immediate: true })
 
 // Barra inferior del móvil en todas las pantallas salvo los editores (tienen su propia barra de guardar)
 const bottomNav = computed(() => !/^\/(facturas|presupuestos)\/(nueva|nuevo|\d+\/editar)$/.test(route.path))
@@ -90,8 +96,8 @@ onMounted(() => {
       tone: 'info',
       title: 'La IA ahora usa tu propia clave de OpenAI',
       body: ai.source === 'owner'
-        ? `Ya no va en el .env del servidor: cada usuario puede usar la suya. Ahora usas la de ${ai.ownerName}; si prefieres la tuya, añádela en Ajustes → Inteligencia artificial. Se guarda cifrada.`
-        : 'Para usar la IA, añade tu clave en Ajustes → Inteligencia artificial: ya no va en el .env del servidor y cada usuario usa la suya. Se guarda cifrada.',
+        ? `Cada usuario puede usar la suya. Ahora usas la de ${ai.ownerName}; si prefieres la tuya, añádela en Ajustes → Inteligencia artificial. Se guarda cifrada.`
+        : 'Para usar la IA, añade tu clave en Ajustes → Inteligencia artificial: cada usuario usa la suya. Se guarda cifrada.',
       action: { label: 'Añadir clave', run: () => navigateTo('/ajustes?s=ia') },
     }, 0)
   }, { immediate: true })
@@ -110,7 +116,7 @@ onMounted(() => {
       </main>
     </div>
     <AppCommandPalette />
-    <AppScanModal />
+    <LazyAppScanModal v-if="scanMounted" />
     <AppScrollTop />
     <AppBottomNav v-if="bottomNav" />
     <AppPasskeyOffer />

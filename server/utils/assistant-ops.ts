@@ -1544,10 +1544,12 @@ type ExpenseSnapshot = { id: number, row: Partial<ExpenseRow>, lines: Array<{ ba
 
 /**
  * Cambia campos de un gasto con las reglas de importes de nextExpenseLines. Si cambia el total, el
- * estado de pago se recalcula (uno pagado sigue pagado por el nuevo total). Devuelve cómo estaba.
+ * estado de pago se recalcula (uno pagado sigue pagado por el nuevo total). Si lo cambia un miembro y sus
+ * gastos necesitan aprobación, un importe o proveedor distinto vuelve a esperarla. Devuelve cómo estaba.
  */
-async function updateExpenseFields(companyId: number, id: number, ch: ExpenseChangeSet): Promise<ExpenseSnapshot> {
+async function updateExpenseFields(ctx: OpCtx, id: number, ch: ExpenseChangeSet): Promise<ExpenseSnapshot> {
   const db = useDb()
+  const companyId = ctx.company.id
   const e = tables.expenses
   const tl = tables.expenseTaxLines
   const [row] = await db.select().from(e).where(and(eq(e.id, id), eq(e.companyId, companyId)))
@@ -1601,6 +1603,7 @@ async function updateExpenseFields(companyId: number, id: number, ch: ExpenseCha
     }
   }
   if (!Object.keys(set).length && !newLines) return snapshot
+  Object.assign(set, reapproval(membersWait(ctx), row, set))
   await db.transaction(async (tx) => {
     if (Object.keys(set).length) await tx.update(e).set(set).where(eq(e.id, id))
     if (newLines) {
@@ -1611,13 +1614,17 @@ async function updateExpenseFields(companyId: number, id: number, ch: ExpenseCha
   return snapshot
 }
 
-async function restoreExpense(companyId: number, snap: ExpenseSnapshot) {
+/** ¿Los gastos de quien habla con el asistente esperan el visto bueno? */
+const membersWait = (ctx: OpCtx) => initialApproval(ctx.company, ctx.actor.role) === 'pending'
+
+async function restoreExpense(ctx: OpCtx, snap: ExpenseSnapshot) {
   const db = useDb()
+  const companyId = ctx.company.id
   const e = tables.expenses
   const tl = tables.expenseTaxLines
-  const [cur] = await db.select({ id: e.id }).from(e).where(and(eq(e.id, snap.id), eq(e.companyId, companyId)))
+  const [cur] = await db.select().from(e).where(and(eq(e.id, snap.id), eq(e.companyId, companyId)))
   if (!cur) throw new OpError('Ya no existe')
-  const row = { ...snap.row, paidAt: snap.row.paidAt ? new Date(snap.row.paidAt) : null }
+  const row = { ...snap.row, paidAt: snap.row.paidAt ? new Date(snap.row.paidAt) : null, ...reapproval(membersWait(ctx), cur, snap.row) }
   await db.transaction(async (tx) => {
     await tx.update(e).set(row).where(eq(e.id, snap.id))
     if (snap.lines.length) {
@@ -1636,7 +1643,7 @@ async function expensesModify(ctx: OpCtx, p: { ids: number[], labels: Record<str
   const undo: ExpenseSnapshot[] = []
   for (const id of p.ids) {
     try {
-      undo.push(await updateExpenseFields(ctx.company.id, id, ch))
+      undo.push(await updateExpenseFields(ctx, id, ch))
       t.done++
     }
     catch (err) {
@@ -1650,7 +1657,7 @@ async function expensesModifyRevert(ctx: OpCtx, u: { items: ExpenseSnapshot[] })
   const t = new Tally()
   for (const snap of u.items) {
     try {
-      await restoreExpense(ctx.company.id, snap)
+      await restoreExpense(ctx, snap)
       t.done++
     }
     catch (err) {
@@ -2105,12 +2112,12 @@ async function bankExpense(ctx: OpCtx, p: { items: Array<{ id: number, supplier:
           : (await db.select({ e: tables.payments.expenseId }).from(tables.payments).where(and(eq(tables.payments.id, item.match.id), eq(tables.payments.companyId, ctx.company.id))))[0]?.e
         if (!expenseId) throw new OpError('El gasto anotado ya no existe')
         const snap = await txSnapshot(tx)
-        const expense = await updateExpenseFields(ctx.company.id, expenseId, {})
+        const expense = await updateExpenseFields(ctx, expenseId, {})
         const payments = await db.select({ id: tables.payments.id, bankAccountId: tables.payments.bankAccountId }).from(tables.payments).where(eq(tables.payments.expenseId, expenseId))
         await confirmMatch(ctx.company, ctx.actor.id, tx.id, item.match)
         const ch: ExpenseChangeSet = { categoryId: p.categoryId }
         if (p.deductiblePct != null) Object.assign(ch, { deductiblePct: p.deductiblePct, vatDeductiblePct: p.vatDeductiblePct ?? p.deductiblePct })
-        await updateExpenseFields(ctx.company.id, expenseId, ch)
+        await updateExpenseFields(ctx, expenseId, ch)
         undo.push({ type: 'match', snap, expense, payments })
       }
       else if (tx.status === 'matched' && tx.expenseId) {
@@ -2123,7 +2130,7 @@ async function bankExpense(ctx: OpCtx, p: { items: Array<{ id: number, supplier:
           Object.assign(ch, { kind: p.kind, vatRate: p.vatRate })
           if (item.supplier) ch.supplierId = await ensureSupplier(ctx.company.id, partyFromName(item.supplier), 'Creado desde el asistente')
         }
-        undo.push({ type: 'expense', snap: await updateExpenseFields(ctx.company.id, tx.expenseId, ch) })
+        undo.push({ type: 'expense', snap: await updateExpenseFields(ctx, tx.expenseId, ch) })
       }
       else {
         const snap = await txSnapshot(tx)
@@ -2146,11 +2153,11 @@ async function bankRevert(ctx: OpCtx, u: { items: BankUndo[] }) {
   const t = new Tally()
   for (const item of [...u.items].reverse()) {
     try {
-      if (item.type === 'expense') await restoreExpense(ctx.company.id, item.snap)
+      if (item.type === 'expense') await restoreExpense(ctx, item.snap)
       else if (item.type === 'match') {
         // Primero se deshace la conciliación y después el gasto vuelve a como estaba, con sus pagos
         await restoreTx(ctx, item.snap)
-        await restoreExpense(ctx.company.id, item.expense)
+        await restoreExpense(ctx, item.expense)
         for (const pay of item.payments) {
           await useDb().update(tables.payments).set({ bankAccountId: pay.bankAccountId }).where(and(eq(tables.payments.id, pay.id), eq(tables.payments.companyId, ctx.company.id)))
         }
@@ -2929,7 +2936,7 @@ async function recurringsModify(ctx: OpCtx, p: { ids: number[], labels: Record<s
   for (const id of p.ids) {
     try {
       const rec = await getRecurring(ctx.company.id, id)
-      await updateRecurring(ctx.company.id, rec, nextRecurringInput(rec, p.changes))
+      await updateRecurring(ctx.company.id, rec, nextRecurringInput(rec, p.changes), ctx.actor.id)
       undo.push({ id, before: recurringSnapshot(rec) })
       t.done++
     }
@@ -3373,6 +3380,157 @@ async function salesSend(ctx: OpCtx, p: { items: EmailItem[], kind: 'document' |
   }
 }
 
+// ═══ Impuestos: lo presentado ══════════════════════════════════════════════
+
+export interface TaxOpIn {
+  modelos: string[] | null
+  anio: number
+  periodo: string | null
+  resultado: number | null
+  fecha: string | null
+}
+
+const PERIOD_TEXT = (period: string, year: number) => (period === '0A' ? String(year) : `${period} ${year}`)
+
+/** Marcar modelos como presentados o pagados, quitar la marca, o indicar la cuota de Sociedades que decide si toca el 202 */
+export async function planTaxes(ctx: OpCtx, accion: string, a: TaxOpIn): Promise<OpPlan> {
+  const year = Math.trunc(Number(a.anio))
+  if (!(year >= 2000 && year <= 2100)) throw new OpError('Indica el año')
+
+  if (accion === 'indicar_cuota') {
+    if (ctx.company.kind !== 'sociedad') throw new OpError('El modelo 202 es para sociedades')
+    if (a.resultado == null || !(a.resultado >= 0)) throw new OpError('Indica la cuota de ese Impuesto sobre Sociedades (0 si no hubo beneficios)')
+    const before = corporateSettings(ctx.company)
+    if (before.method === 'base') throw new OpError('Los pagos fraccionados se calculan sobre el beneficio del año, no sobre la cuota: se cambia en Impuestos → Impuesto sobre Sociedades → Ajustes')
+    const amount = round2(a.resultado)
+    const prev = before.quotas[String(year)] ?? null
+    return {
+      kind: 'impuestos.cuota',
+      title: `Cuota del Impuesto sobre Sociedades de ${year}: ${eurText(amount)}`,
+      risk: 'normal',
+      params: { year, amount },
+      preview: preview([{ id: 0, label: `Impuesto sobre Sociedades de ${year}`, sub: `Base del pago fraccionado de octubre y diciembre de ${year + 1} y de abril de ${year + 2}`, before: prev == null ? 'Sin indicar' : eurText(prev), after: eurText(amount) }], {
+        undoable: true,
+        change: amount > 0 ? `Cada pago fraccionado saldrá por ${eurText(round2(amount * 0.18))}` : 'Esos pagos fraccionados salen a cero: no hay que presentarlos y dejan de avisar',
+        warnings: ['Es la cuota íntegra del modelo 200 menos deducciones, bonificaciones, retenciones e ingresos a cuenta. Compruébala con tu declaración.'],
+      }),
+    }
+  }
+
+  const period = (a.periodo ?? '').trim().toUpperCase()
+  if (!FILING_PERIOD.test(period)) throw new OpError('Indica el periodo: 1T a 4T, 1P a 3P (modelo 202) o 0A (anual)')
+  const models = [...new Set(a.modelos ?? [])]
+  if (!models.length) throw new OpError('Indica qué modelos')
+  for (const m of models) {
+    if (!FILING_MODELS.some(x => x === m)) throw new OpError(`NUMIQ no registra el modelo ${m}`)
+    if (!periodFits(m, period)) throw new OpError(`El modelo ${m} no se presenta en el periodo ${period}`)
+  }
+  const f = tables.taxFilings
+  const filings = await useDb().select().from(f).where(and(eq(f.companyId, ctx.company.id), eq(f.year, year), eq(f.period, period), inArray(f.model, models)))
+  const isDone = (x: { status: string }) => x.status === 'filed' || x.status === 'paid'
+  const when = PERIOD_TEXT(period, year)
+
+  if (accion === 'desmarcar') {
+    const rows = filings.filter(isDone)
+    if (!rows.length) throw new OpError('Esos modelos no constan como presentados')
+    return {
+      kind: 'impuestos.desmarcar',
+      title: `Quitar la marca de presentado: ${rows.map(r => r.model).join(', ')} · ${when}`,
+      risk: 'normal',
+      params: { ids: rows.map(r => r.id) },
+      preview: preview(rows.map(r => ({ id: r.id, label: `Modelo ${r.model} · ${when}`, sub: r.csv ? `CSV ${r.csv}` : null, amount: r.result, before: r.status === 'paid' ? 'Pagado' : 'Presentado', after: 'Por presentar' })), {
+        undoable: true,
+        warnings: ['Solo cambia la marca en NUMIQ: no afecta a lo presentado en la AEAT.'],
+      }),
+    }
+  }
+
+  const status = accion === 'marcar_pagado' ? 'paid' as const : 'filed' as const
+  const todo = models.filter(m => !filings.some(x => x.model === m && (status === 'paid' ? x.status === 'paid' : isDone(x)))) as FilingModel[]
+  if (!todo.length) throw new OpError(status === 'paid' ? 'Ya constan como pagados' : 'Ya constan como presentados')
+  if (a.resultado != null && todo.length > 1) throw new OpError('Indica el importe de cada modelo por separado, en operaciones distintas')
+  if (a.fecha && (!/^\d{4}-\d{2}-\d{2}$/.test(a.fecha) || a.fecha > today())) throw new OpError('La fecha de presentación no puede ser futura')
+  const early = todo.map(m => filingDeadline(ctx.company, m, period, year)).find(d => d && d.start > (a.fecha ?? today()))
+  if (early) throw new OpError(`El plazo de ${lowerFirst(early.title)} (${early.period}) no se abre hasta el ${fd(early.start)}: todavía no se puede haber presentado`)
+  const drafts = await Promise.all(todo.map(m => draftFor(ctx.company, m, period, year)))
+  const resultOf = (m: string, i: number) => a.resultado ?? filings.find(x => x.model === m && isDone(x))?.result ?? drafts[i]!.result
+  return {
+    kind: 'impuestos.presentar',
+    title: `Marcar como ${status === 'paid' ? 'presentado y pagado' : 'presentado'}: ${todo.join(', ')} · ${when}`,
+    risk: 'normal',
+    params: { year, period, models: todo, status, filedAt: a.fecha, result: a.resultado },
+    preview: preview(todo.map((m, i) => ({ id: i, label: `Modelo ${m} · ${when}`, sub: MODEL_NAMES[m] ?? null, amount: resultOf(m, i), before: 'Por presentar', after: status === 'paid' ? 'Pagado' : 'Presentado' })), {
+      undoable: true,
+      warnings: [
+        'Es una marca en NUMIQ: no presenta nada en la AEAT. Confírmalo solo si ya está presentado de verdad.',
+        ...(a.resultado == null ? ['Se apunta el importe que calcula NUMIQ; si declaraste otro, dímelo.'] : []),
+      ],
+    }),
+  }
+}
+
+async function taxesFile(ctx: OpCtx, p: { year: number, period: string, models: FilingModel[], status: 'filed' | 'paid', filedAt: string | null, result: number | null }): Promise<OpOutcome> {
+  const f = tables.taxFilings
+  const key = and(eq(f.companyId, ctx.company.id), eq(f.year, p.year), eq(f.period, p.period), inArray(f.model, p.models))
+  // Pagar algo ya presentado solo cambia el estado: el justificante y el importe declarado se conservan
+  const paid = p.status === 'paid' ? (await useDb().select({ id: f.id }).from(f).where(and(key, eq(f.status, 'filed')))).map(r => r.id) : []
+  const created = await markFiled(ctx.company, p)
+  if (paid.length) await useDb().update(f).set({ status: 'paid', ...(p.result != null ? { result: p.result } : {}) }).where(inArray(f.id, paid))
+  return { result: { done: created.ids.length + paid.length, skipped: [], url: `/impuestos?anio=${p.year}` }, undo: { created: created.ids, paid } }
+}
+
+async function taxesFileRevert(ctx: OpCtx, u: { created: number[], paid: number[] }): Promise<AiActionResult> {
+  const f = tables.taxFilings
+  const n = await unmarkFiled(ctx.company.id, u.created)
+  if (u.paid.length) await useDb().update(f).set({ status: 'filed' }).where(and(eq(f.companyId, ctx.company.id), inArray(f.id, u.paid)))
+  return { done: n + u.paid.length, skipped: [] }
+}
+
+async function taxesUnfile(ctx: OpCtx, p: { ids: number[] }): Promise<OpOutcome> {
+  const f = tables.taxFilings
+  const rows = await useDb().select().from(f).where(and(eq(f.companyId, ctx.company.id), inArray(f.id, p.ids)))
+  await unmarkFiled(ctx.company.id, rows.map(r => r.id))
+  const saved = rows.map(r => ({ model: r.model, year: r.year, period: r.period, status: r.status, boxes: r.boxes, result: r.result, filedAt: r.filedAt?.toISOString() ?? null, csv: r.csv, receiptFileId: r.receiptFileId }))
+  return { result: { done: rows.length, skipped: [], url: rows[0] ? `/impuestos?anio=${rows[0].year}` : '/impuestos' }, undo: { rows: saved } }
+}
+
+async function taxesUnfileRevert(ctx: OpCtx, u: { rows: Array<{ model: string, year: number, period: string, status: 'draft' | 'ready' | 'filed' | 'paid', boxes: Record<string, number> | null, result: number, filedAt: string | null, csv: string | null, receiptFileId: number | null }> }): Promise<AiActionResult> {
+  const f = tables.taxFilings
+  const db = useDb()
+  for (const r of u.rows) {
+    const { model, year, period, ...rest } = r
+    const values = { ...rest, filedAt: rest.filedAt ? new Date(rest.filedAt) : null }
+    await db.insert(f).values({ companyId: ctx.company.id, model, year, period, ...values }).onDuplicateKeyUpdate({ set: values })
+    if (!r.receiptFileId) continue
+    const [row] = await db.select({ id: f.id }).from(f).where(and(eq(f.companyId, ctx.company.id), eq(f.model, model), eq(f.year, year), eq(f.period, period)))
+    if (row) await db.update(tables.files).set({ linkedType: 'tax_filing', linkedId: row.id }).where(and(eq(tables.files.id, r.receiptFileId), eq(tables.files.companyId, ctx.company.id)))
+  }
+  return { done: u.rows.length, skipped: [] }
+}
+
+/** Guarda la cuota de un ejercicio y devuelve la que había */
+async function saveQuota(ctx: OpCtx, year: number, amount: number | null) {
+  let before: number | null = null
+  // Se relee al guardar: los ajustes pueden haber cambiado desde que se preparó la propuesta
+  await updateCompanySettings(ctx.company.id, (settings) => {
+    const corporate = corporateSettings({ settings })
+    before = corporate.quotas[String(year)] ?? null
+    const quotas = Object.fromEntries(Object.entries({ ...corporate.quotas, [year]: amount }).filter(([, v]) => v != null)) as Record<string, number>
+    return { corporateTax: { ...corporate, quotas } }
+  })
+  return before
+}
+
+async function taxesQuota(ctx: OpCtx, p: { year: number, amount: number }): Promise<OpOutcome> {
+  const before = await saveQuota(ctx, p.year, p.amount)
+  return { result: { done: 1, skipped: [], url: '/impuestos' }, undo: { year: p.year, before } }
+}
+
+async function taxesQuotaRevert(ctx: OpCtx, u: { year: number, before: number | null }): Promise<AiActionResult> {
+  await saveQuota(ctx, u.year, u.before)
+  return { done: 1, skipped: [] }
+}
+
 // ═══ Registro ═══════════════════════════════════════════════════════════════
 
 // Los parámetros y el «deshacer» vienen de la propuesta guardada (JSON)
@@ -3407,6 +3565,9 @@ export async function executeOp(ctx: OpCtx, kind: string, params: any): Promise<
     case 'productos.modificar': return itemsModify(ctx, params)
     case 'productos.eliminar': return itemsDelete(ctx, params)
     case 'productos.crear': return itemCreate(ctx, params)
+    case 'impuestos.presentar': return taxesFile(ctx, params)
+    case 'impuestos.desmarcar': return taxesUnfile(ctx, params)
+    case 'impuestos.cuota': return taxesQuota(ctx, params)
     default: throw new OpError(`Operación desconocida: ${kind}`)
   }
 }
@@ -3435,6 +3596,9 @@ export async function revertOp(ctx: OpCtx, kind: string, undo: any): Promise<AiA
     case 'contactos.crear': return contactCreateRevert(ctx, undo)
     case 'productos.modificar': return itemsModifyRevert(ctx, undo)
     case 'productos.crear': return itemCreateRevert(ctx, undo)
+    case 'impuestos.presentar': return taxesFileRevert(ctx, undo)
+    case 'impuestos.desmarcar': return taxesUnfileRevert(ctx, undo)
+    case 'impuestos.cuota': return taxesQuotaRevert(ctx, undo)
     default: throw new OpError('Esta operación no se puede deshacer')
   }
 }

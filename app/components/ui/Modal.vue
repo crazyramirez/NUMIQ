@@ -1,11 +1,13 @@
 <script setup lang="ts">
 /**
- * Diálogo modal o panel lateral (`side`). Cierra con Esc y con clic fuera; devuelve el foco al
- * elemento que lo abrió.
+ * Diálogo modal o panel lateral (`side`). Cierra con Esc y con clic fuera; el tabulador no sale de él
+ * y al cerrarse devuelve el foco al elemento que lo abrió.
  */
 const props = withDefaults(defineProps<{
   title?: string
   subtitle?: string
+  /** Nombre para lectores de pantalla cuando el título va en la ranura `head` o en el cuerpo */
+  label?: string
   size?: 'sm' | 'md' | 'lg' | 'xl'
   /** Panel lateral derecho en lugar de diálogo centrado */
   side?: boolean
@@ -13,6 +15,8 @@ const props = withDefaults(defineProps<{
   persistent?: boolean
   /** En pantallas táctiles, no enfocar un campo al abrir (el teclado taparía lo que hay que ver primero) */
   noTouchKeyboard?: boolean
+  /** Se consulta al cerrar por fuera, con Esc o con la X (p. ej. «¿Descartar los cambios?»): false lo deja abierto */
+  beforeClose?: () => boolean | Promise<boolean>
 }>(), { size: 'md' })
 
 const open = defineModel<boolean>({ default: false })
@@ -23,18 +27,41 @@ const self = Symbol('modal')
 // (AppConfirm se monta al arrancar y si no quedaría detrás del modal desde el que se pide)
 const depth = ref(0)
 
+let asking = false
+async function dismiss() {
+  if (asking) return
+  if (props.beforeClose) {
+    asking = true
+    try {
+      if (!(await props.beforeClose())) return
+    }
+    finally {
+      asking = false
+    }
+  }
+  open.value = false
+}
+
 function close() {
-  if (!props.persistent) open.value = false
+  if (!props.persistent) dismiss()
 }
 
 // Modales anidados (p. ej. nuevo proveedor dentro de un gasto): Esc cierra solo el de arriba.
 // Entre un listener y otro Vue ya ha sacado de la pila al que se cerró: defaultPrevented marca la tecla como atendida
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape' && !e.defaultPrevented && open.value && modalStack.at(-1) === self) {
+  if (e.defaultPrevented || !open.value || modalStack.at(-1) !== self) return
+  if (e.key === 'Escape') {
     e.preventDefault()
     e.stopPropagation()
-    open.value = false
+    dismiss()
   }
+  else if (e.key === 'Tab' && !onTop(document.activeElement)) trapFocus(e, panel.value)
+}
+
+/** El foco está en algo que flota por encima (lista, menú, periodo, visor, bloqueo, avisos): el tabulador es suyo */
+function onTop(el: Element | null) {
+  if (!el || el === document.body || panel.value?.contains(el) || el.closest('[data-modal]')) return false
+  return !el.closest('#__nuxt') || !!el.closest('.toasts')
 }
 
 function release() {
@@ -95,28 +122,34 @@ const overlayStyle = computed(() => ({
   ...(keyboard.value ? { top: `${keyboard.value.top}px`, bottom: 'auto', height: `${keyboard.value.height}px`, '--visible-h': `${keyboard.value.height}px` } : {}),
 }))
 
-watch(open, async (v) => {
-  watchViewport(v)
-  if (v) {
-    lastFocus = document.activeElement as HTMLElement
-    depth.value = modalStack.push(self)
-    document.documentElement.style.overflow = 'hidden'
-    await nextTick()
-    focusFirst()
-  }
-  else {
-    stopWatching()
-    release()
-    lastFocus?.focus?.()
-  }
-})
+async function onOpen() {
+  if (modalStack.includes(self)) return
+  watchViewport(true)
+  lastFocus = document.activeElement as HTMLElement
+  depth.value = modalStack.push(self)
+  document.documentElement.style.overflow = 'hidden'
+  await nextTick()
+  if (open.value) focusFirst()
+}
 
-onMounted(() => window.addEventListener('keydown', onKey))
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKey)
+function onClose() {
   watchViewport(false)
   stopWatching()
   release()
+  lastFocus?.focus?.()
+  lastFocus = null
+}
+
+watch(open, v => (v ? onOpen() : onClose()))
+
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  // Montado ya abierto (`v-if` con el modal a la vista): sin esto no bloquearía el fondo ni cerraría con Esc
+  if (open.value) onOpen()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  if (modalStack.includes(self)) onClose()
 })
 </script>
 
@@ -126,9 +159,9 @@ const modalStack: symbol[] = []
 
 <template>
   <Teleport to="body">
-    <Transition :name="side ? 'sheet' : 'dialog'">
+    <Transition :name="side ? 'sheet' : 'dialog'" appear>
       <div v-if="open" class="overlay" :class="{ side, kb: !!keyboard }" :style="overlayStyle" @mousedown.self="close">
-        <div ref="panel" class="panel" :class="`w-${size}`" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1">
+        <div ref="panel" class="panel" :class="`w-${size}`" data-modal role="dialog" aria-modal="true" :aria-label="label ?? title" tabindex="-1">
           <header v-if="title || $slots.head" class="head">
             <div class="grow">
               <slot name="head">
@@ -136,7 +169,7 @@ const modalStack: symbol[] = []
                 <p v-if="subtitle" class="subtitle">{{ subtitle }}</p>
               </slot>
             </div>
-            <UiButton class="x" variant="ghost" size="sm" square icon="ph:x" aria-label="Cerrar" @click="open = false" />
+            <UiButton class="x" variant="ghost" size="sm" square icon="ph:x" aria-label="Cerrar" @click="dismiss" />
           </header>
           <div class="body"><slot /></div>
           <footer v-if="$slots.footer" class="foot ui-modal-foot"><slot name="footer" /></footer>

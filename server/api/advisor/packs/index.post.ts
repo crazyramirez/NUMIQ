@@ -11,6 +11,7 @@ const schema = z.object({
 /** Prepara el ZIP del periodo para descargarlo o enviarlo */
 export default defineEventHandler(async (event) => {
   const { company, user } = await requireCompany(event, 'advisor')
+  limitUse('pack-build', { userId: user.id, companyId: company.id }, 20, 10 * 60_000, 'Has preparado varios paquetes seguidos: espera unos minutos')
   const input = await readInput(event, schema)
   if (!input.issued && !input.received && !input.summary && !input.vaultIds.length) {
     throw createError({ statusCode: 400, statusMessage: 'Elige al menos qué incluir' })

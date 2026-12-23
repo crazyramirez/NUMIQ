@@ -20,7 +20,8 @@ export default defineEventHandler(async (event) => {
       quarter: q, from, to, started, closed: started && toISODate(now) > to, dueDate: due?.end ?? null,
       models: started
         ? {
-            '303': m303,
+            // Exentos y recargo de equivalencia no presentan IVA
+            ...(filesVat(company) ? { '303': m303 } : {}),
             ...(company.kind === 'autonomo' && company.taxRegime !== 'modulos' ? { '130': m130 } : {}),
             '111': w!.m111,
             '115': w!.m115,
@@ -35,11 +36,12 @@ export default defineEventHandler(async (event) => {
   return {
     year,
     kind: company.kind,
+    filesVat: filesVat(company),
     quarters,
     filings,
     annual: await periodSummary(company.id, `${year}-01-01`, `${year}-12-31`),
     // Sociedades: estimación del 200 y pagos fraccionados del 202
     corporate: company.kind === 'sociedad' ? await corporateEstimate(company, year) : null,
-    upcoming: upcomingDeadlines(now, company.kind, 6),
+    upcoming: await nextDeadlines(company, now, 6),
   }
 })

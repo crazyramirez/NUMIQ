@@ -30,3 +30,9 @@ npm-debug.log*
 
 # Instaladores de escritorio descargados en local (solo la última versión)
 /release/
+
+# Extractos y hojas de cálculo propias que se dejan en la raíz al probar: nunca al repositorio
+/*.xlsx
+/*.xls
+/*.csv
+/*.n43

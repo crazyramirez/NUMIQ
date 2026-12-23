@@ -19,6 +19,35 @@ export function initialApproval(company: Pick<Company, 'settings'>, role: string
   return approvalSettings(company).enabled && role === 'member' ? 'pending' : 'approved'
 }
 
+/**
+ * ¿Lo que registra esta persona espera el visto bueno? Por cualquier camino: a mano, desde el banco, al
+ * importar, con el asistente o un gasto fijo suyo. Quien ya no está en la empresa cuenta como miembro;
+ * sin persona (procesos de la app), no.
+ */
+export async function needsApproval(companyId: number, userId: number | null | undefined) {
+  if (!userId) return false
+  const c = tables.companies
+  const m = tables.companyMembers
+  const [row] = await useDb().select({ settings: c.settings, role: m.role }).from(c)
+    .leftJoin(m, and(eq(m.companyId, c.id), eq(m.userId, userId)))
+    .where(eq(c.id, companyId))
+  return !!row && initialApproval(row, row.role ?? 'member') === 'pending'
+}
+
+type Approvable = Pick<typeof tables.expenses.$inferSelect, 'supplierId' | 'total' | 'taxBase' | 'vatTotal' | 'irpfTotal'>
+
+/**
+ * Un miembro que corrige un gasto: si estaba rechazado o cambian el importe o el proveedor, vuelve a
+ * esperar el visto bueno (lo aprobado era otra cosa). `waits`: sus gastos necesitan aprobación.
+ */
+export function reapproval(waits: boolean, before: Approvable & { approval: string }, after: Partial<Approvable>) {
+  const changed = (after.supplierId !== undefined && after.supplierId !== before.supplierId)
+    || (['total', 'taxBase', 'vatTotal', 'irpfTotal'] as const).some(k => after[k] != null && Math.abs(after[k] - before[k]) > 0.005)
+  return waits && (changed || before.approval === 'rejected')
+    ? { approval: 'pending' as const, approvedBy: null, approvedAt: null, rejectReason: null }
+    : {}
+}
+
 /** Condición para sumas fiscales: solo gastos aprobados */
 export const approvedExpense = () => eq(tables.expenses.approval, 'approved')
 

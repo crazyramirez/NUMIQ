@@ -59,7 +59,7 @@ const eurText = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDig
 
 /** Título en el calendario del móvil: con importe y una marca para distinguir de un vistazo */
 function icsSummary(it: CalendarItem) {
-  const mark = it.status === 'done' ? '✓ ' : it.layer === 'tax' ? '⚠ ' : ''
+  const mark = it.status === 'done' ? '✓ ' : it.layer === 'tax' && it.status !== 'none' ? '⚠ ' : ''
   const amount = it.amount ? ` · ${it.flow === 'out' ? '−' : it.flow === 'in' ? '+' : ''}${eurText(it.amount)}` : ''
   return `${mark}${it.title}${amount}`
 }
@@ -105,7 +105,7 @@ export function itemsToIcs(items: CalendarItem[], opts: { name: string, site: st
     ev.push(`CATEGORIES:${icsEscape(LAYER_NAMES[it.layer] ?? 'NUMIQ')}`)
     if (it.status === 'done' && it.layer === 'event') ev.push('STATUS:CONFIRMED')
     // Avisos en el dispositivo: plazos de Hacienda a 5 días y el mismo día; vencimientos el día antes
-    if (it.layer === 'tax' && it.status !== 'done') ev.push(...alarm('-P5D', it.title), ...alarm('-PT15H', it.title))
+    if (it.layer === 'tax' && it.status !== 'done' && it.status !== 'none') ev.push(...alarm('-P5D', it.title), ...alarm('-PT15H', it.title))
     else if (it.type === 'due' && it.status !== 'done') ev.push(...alarm('-PT15H', it.title))
     ev.push('END:VEVENT')
     lines.push(...ev)
@@ -130,7 +130,28 @@ interface Prop { name: string, params: Record<string, string>, value: string }
 
 const unesc = (s: string) => s.replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1')
 
-function parseLine(line: string): Prop | null {
+/** Ninguna propiedad que se use pasa de esto; lo que sobra suele ser un adjunto incrustado */
+const MAX_LINE = 65_536
+
+/** Trozos separados por «;» fuera de comillas, en una sola pasada (el calendario lo escribe un tercero) */
+function splitParams(head: string) {
+  const out: string[] = []
+  let start = 0
+  let inQuote = false
+  for (let i = 0; i < head.length; i++) {
+    const c = head[i]
+    if (c === '"') inQuote = !inQuote
+    else if (c === ';' && !inQuote) {
+      out.push(head.slice(start, i))
+      start = i + 1
+    }
+  }
+  out.push(head.slice(start))
+  return out
+}
+
+function parseLine(full: string): Prop | null {
+  const line = full.slice(0, MAX_LINE)
   // NOMBRE;PARAM=valor;PARAM="valor:con:dos puntos":VALOR
   let i = 0
   let inQuote = false
@@ -142,7 +163,7 @@ function parseLine(line: string): Prop | null {
   if (i >= line.length) return null
   const head = line.slice(0, i)
   const value = line.slice(i + 1)
-  const [rawName, ...rawParams] = head.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+  const [rawName, ...rawParams] = splitParams(head)
   const params: Record<string, string> = {}
   for (const p of rawParams) {
     const eq = p.indexOf('=')

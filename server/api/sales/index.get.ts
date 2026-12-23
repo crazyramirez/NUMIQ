@@ -16,7 +16,7 @@ export default defineEventHandler(async (event) => {
   const p = readQueryInput(event, query)
   const s = tables.salesDocuments
   const c = tables.contacts
-  const today = toISODate(new Date())
+  const today = madridToday()
   const term = p.q ? `%${p.q}%` : null
   // Las rectificativas se listan junto a las facturas
   const kinds = p.kind === 'invoice' ? ['invoice', 'rectifying'] as const : [p.kind] as const
@@ -36,8 +36,10 @@ export default defineEventHandler(async (event) => {
   if (term) {
     const lineMatches = await useDb().select({ documentId: tables.salesDocumentLines.documentId })
       .from(tables.salesDocumentLines)
-      .where(like(tables.salesDocumentLines.description, term))
-      .limit(100)
+      .innerJoin(s, eq(s.id, tables.salesDocumentLines.documentId))
+      .where(and(eq(s.companyId, company.id), inArray(s.kind, [...kinds]), like(tables.salesDocumentLines.description, term)))
+      .groupBy(tables.salesDocumentLines.documentId)
+      .limit(1000)
     lineDocIds = lineMatches.map(l => l.documentId)
   }
 

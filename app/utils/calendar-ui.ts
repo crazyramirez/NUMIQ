@@ -49,16 +49,21 @@ export function timeRange(it: CalendarItem) {
   return it.endTime ? `${it.time}–${it.endTime}` : it.time
 }
 
+/** Ya no pide nada: hecho, o un plazo de Hacienda en el que no toca presentar */
+export const settled = (it: CalendarItem) => it.status === 'done' || it.status === 'none'
+
 export const STATUS_LABEL: Record<string, { label: string, tone: 'danger' | 'warning' | 'success' | 'brand' }> = {
   overdue: { label: 'Vencido', tone: 'danger' },
   today: { label: 'Hoy', tone: 'warning' },
   pending: { label: 'Pendiente', tone: 'brand' },
   done: { label: 'Hecho', tone: 'success' },
+  none: { label: 'Nada que presentar', tone: 'brand' },
 }
 
 /** Estado legible según lo que es (un plazo presentado, una factura cobrada…) */
 export function statusText(it: CalendarItem) {
   if (!it.status) return null
+  if (it.status === 'none') return 'Nada que presentar'
   if (it.status === 'done') {
     if (it.layer === 'tax') return 'Presentado'
     if (it.layer === 'income') return 'Cobrada'
@@ -66,7 +71,7 @@ export function statusText(it: CalendarItem) {
     if (it.layer === 'quote') return 'Aceptado'
     return 'Hecha'
   }
-  if (it.status === 'overdue') return it.layer === 'tax' ? 'Fuera de plazo' : it.type === 'task' ? 'Sin hacer' : 'Vencido'
+  if (it.status === 'overdue') return it.layer === 'tax' ? 'Plazo terminado' : it.type === 'task' ? 'Sin hacer' : 'Vencido'
   if (it.status === 'today') return 'Hoy'
   if (it.layer === 'recurring') return 'Previsto'
   return it.layer === 'tax' ? 'Por presentar' : 'Pendiente'

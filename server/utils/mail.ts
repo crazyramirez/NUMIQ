@@ -103,7 +103,9 @@ export async function sendMail(m: OutgoingMail) {
     return { messageId: null, skipped: true }
   }
   m = { ...m, to: to.join(', '), cc: cc.length ? cc.join(', ') : undefined }
-  const from = m.fromName ? `${m.fromName.replace(/["<>]/g, '')} <${c.user}>` : c.from
+  // Nombre y dirección por separado: el nombre lo elige la empresa y, dentro del texto, podría colar otra dirección
+  const fromName = m.fromName?.replace(/[\p{Cc}"<>]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 100)
+  const from = fromName ? { name: fromName, address: c.user } : c.from
   return transport().sendMail({ from, to: m.to, cc: m.cc, replyTo: m.replyTo, subject: m.subject, text: m.text, html: m.html, attachments: m.attachments })
 }
 

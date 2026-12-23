@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import pkg from './package.json'
 
 // URL pública del .env (nuxi build también lo lee): las redes sociales solo aceptan og:image absolutas
@@ -84,6 +85,11 @@ export default defineNuxtConfig({
   },
 
   icon: {
+    // Los iconos que no van en el paquete los sirve NUMIQ: sin SSR se pedirían a api.iconify.design. Fuera de
+    // /api para que la pantalla de bloqueo también los tenga
+    provider: 'server',
+    fallbackToApi: false,
+    localApiEndpoint: '/_nuxt_icon',
     serverBundle: { collections: ['ph'] },
     clientBundle: { scan: true, sizeLimitKb: 512 },
   },
@@ -178,6 +184,8 @@ export default defineNuxtConfig({
   // asyncContext: useEvent() en cualquier punto de una petición (el consumo de IA sabe de qué empresa es)
   nitro: {
     experimental: { asyncContext: true },
+    // Tablas de caracteres del visor de PDF: servidas por NUMIQ, sin pedirlas a otra web
+    publicAssets: [{ baseURL: '/pdfjs/cmaps', dir: fileURLToPath(new URL('./node_modules/pdfjs-dist/cmaps', import.meta.url)), maxAge: 60 * 60 * 24 * 30 }],
     ...(process.env.NITRO_OUTPUT_DIR ? { output: { dir: process.env.NITRO_OUTPUT_DIR } } : {}),
   },
 
@@ -194,7 +202,7 @@ export default defineNuxtConfig({
   // sin HTTPS el navegador descarta las cookies Secure y no se podría iniciar sesión
   $development: {
     runtimeConfig: {
-      session: { cookie: { secure: false } },
+      session: { password: process.env.NUXT_SESSION_PASSWORD || '', cookie: { secure: false } },
     },
   },
 })

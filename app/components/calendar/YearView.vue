@@ -28,7 +28,7 @@ const months = computed<Mini[]>(() => Array.from({ length: 12 }, (_, i) => {
   const own = props.items.filter(it => it.date.startsWith(ym) && it.type !== 'window')
   // Lo previsto: vencimientos pendientes y recurrentes (no lo ya emitido, para no contar dos veces)
   const sum = (flow: 'in' | 'out') => round2(own.filter(it => it.flow === flow && (it.type === 'due' || it.type === 'run' || it.type === 'paid')).reduce((s, it) => s + (it.amount ?? 0), 0))
-  return { ym, weeks, inflow: sum('in'), outflow: sum('out'), deadlines: own.filter(it => it.layer === 'tax' && it.type === 'deadline').length }
+  return { ym, weeks, inflow: sum('in'), outflow: sum('out'), deadlines: own.filter(it => it.layer === 'tax' && it.type === 'deadline' && it.status !== 'none').length }
 }))
 
 function dayClass(d: string, ym: string) {
@@ -37,7 +37,8 @@ function dayClass(d: string, ym: string) {
     out: !d.startsWith(ym),
     today: d === props.today,
     sel: d === props.selected,
-    tax: list.some(i => i.layer === 'tax' && i.status !== 'done'),
+    tax: list.some(i => i.layer === 'tax' && i.status && !settled(i)),
+    late: list.some(i => i.layer === 'tax' && i.status === 'overdue'),
     hol: list.some(i => i.layer === 'holiday'),
     has: list.length > 0,
   }
@@ -212,9 +213,15 @@ const isCurrent = (ym: string) => props.today.startsWith(ym)
 }
 
 .d.tax {
+  --t: var(--cal-teal);
   font-weight: 700;
-  color: var(--cal-red);
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--cal-red) 55%, transparent);
+  color: var(--t);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--t) 55%, transparent);
+}
+
+/* En rojo, solo el plazo que ha terminado sin constar presentado */
+.d.tax.late {
+  --t: var(--cal-red);
 }
 
 .d.today {

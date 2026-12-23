@@ -12,8 +12,24 @@ export const eurCompact = (n: number) => `${compactFmt.format(n)} €`
 
 export const num = (n: number | null | undefined) => numFmt.format(Number(n) || 0)
 
+/** «1 factura», «3 facturas» */
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
 export const pct = (n: number | null | undefined, digits = 0) =>
   `${(Number(n) || 0).toLocaleString('es-ES', { maximumFractionDigits: digits, minimumFractionDigits: digits })} %`
+
+/**
+ * Número escrito a la española: «1.500» son mil quinientos; «1.500,25» y «12.5» también se entienden.
+ * null = vacío; undefined = todavía no es un número (no hay que cambiar el valor).
+ */
+export function parseDecimal(raw: string): number | null | undefined {
+  let s = raw.replace(/\s/g, '')
+  if (s === '' || s === '-') return null
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.')
+  else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '')
+  const n = Number(s)
+  return Number.isNaN(n) ? undefined : n
+}
 
 const asDate = (d: string | Date) => (typeof d === 'string' ? new Date(d.length === 10 ? `${d}T12:00:00` : d) : d)
 

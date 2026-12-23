@@ -6,6 +6,8 @@ export default defineEventHandler(async (event) => {
     await ensureDbReady()
   }
   catch (err) {
-    throw createError({ statusCode: 503, statusMessage: `Base de datos no disponible: ${(err as Error).message}` })
+    // El detalle (servidor, usuario…) va al registro del servidor. En el escritorio y en desarrollo ayuda a quien lo ve
+    const detail = isDesktop() || import.meta.dev ? `: ${(err as Error).message}` : '. Vuelve a intentarlo en un momento'
+    throw createError({ statusCode: 503, statusMessage: `Base de datos no disponible${detail}` })
   }
 })

@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeNif, validateNif, looksLikeEuVat } from '../shared/utils/nif.ts'
+import { validIban } from '../shared/utils/duplicate-matching.ts'
 import { provinceFromPostalCode } from '../shared/utils/provinces.ts'
 
 // Las utilidades compartidas se autoimportan en Nuxt
 Object.assign(globalThis, { normalizeNif, validateNif, looksLikeEuVat, provinceFromPostalCode })
-const { cleanContactDraft, checkContactDraft, nifSuggestion, titleCaseEs, normalizeLegalForm, validIban, formatPhone, countryCode } = await import('../shared/utils/contact-clean.ts')
+const { cleanContactDraft, checkContactDraft, nifSuggestion, titleCaseEs, normalizeLegalForm, formatPhone, countryCode } = await import('../shared/utils/contact-clean.ts')
 
 const clean = d => cleanContactDraft(d).contact
 

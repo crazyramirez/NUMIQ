@@ -444,8 +444,8 @@ const level = computed(() => levels.value.at(-1))
   --border-strong: #353b49;
   --text: #eef0f4;
   --text-2: #c2c7d1;
-  --text-3: #9098a7;
-  --text-4: #626a79;
+  --text-3: #a3abb9;
+  --text-4: #828a9a;
   --brand-text: #a5b4fc;
   --brand-soft: rgb(99 102 241 / 0.18);
   --brand-ring: rgb(129 140 248 / 0.4);

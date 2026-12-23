@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, lt, notInArray, sql } from 'drizzle-orm'
+import type { DeadlineState } from './deadlines'
 
 export interface TodayTask {
   key: string
@@ -30,7 +31,7 @@ export async function todayTasks(company: Company, now = new Date(), viewer?: { 
   // El gestor consulta: ve lo pendiente, pero los botones solo abren la lista
   const readOnly = viewer?.role === 'advisor'
 
-  const [recv, [bank], [drafts], [unpaid], [noFile], filings] = await Promise.all([
+  const [recv, [bank], [drafts], [unpaid], [noFile]] = await Promise.all([
     receivables(company.id),
     db.select({ n: sql<number>`COUNT(*)`.mapWith(Number) }).from(tables.bankTransactions)
       .where(and(eq(tables.bankTransactions.companyId, company.id), eq(tables.bankTransactions.status, 'pending'))),
@@ -41,8 +42,6 @@ export async function todayTasks(company: Company, now = new Date(), viewer?: { 
     // Gastos del trimestre sin la foto o el PDF (nóminas, cuotas e impuestos no llevan factura adjunta)
     db.select({ n: sql<number>`COUNT(*)`.mapWith(Number) }).from(e)
       .where(and(eq(e.companyId, company.id), isNull(e.fileId), notInArray(e.kind, ['payroll', 'social_security', 'tax']), sql`${e.issueDate} >= ${quarterRange(now.getFullYear(), quarterOf(now)).from}`)),
-    db.select({ model: tables.taxFilings.model, year: tables.taxFilings.year, period: tables.taxFilings.period }).from(tables.taxFilings)
-      .where(and(eq(tables.taxFilings.companyId, company.id), inArray(tables.taxFilings.status, ['filed', 'paid']))),
   ])
 
   if (recv.overdueCount > 0) {
@@ -56,39 +55,47 @@ export async function todayTasks(company: Company, now = new Date(), viewer?: { 
     })
   }
 
-  // Plazo de impuestos abierto con modelos aún sin presentar
+  // Plazos de impuestos: los abiertos con modelos sin presentar y los que han terminado sin constar presentados
   const kind = company.kind === 'sociedad' ? 'sociedad' : 'autonomo'
-  const open = upcomingDeadlines(now, kind, 3).find(d => d.start <= today && daysTo(d.end, today) <= 25)
-  if (open) {
-    const m = /^([1-4])T (\d{4})$/.exec(open.period)
-    const period = m ? `${m[1]}T` : open.period.length === 4 ? '0A' : open.period.slice(0, 2)
-    const year = m ? Number(m[2]) : Number(open.period.slice(-4))
-    const done = new Set(filings.filter(f => f.year === year && f.period === period).map(f => f.model))
-    const pending = open.models.filter(x => !done.has(x))
-    if (pending.length) {
-      let amount = 0
-      if (m) {
-        const q = Number(m[1]) as Quarter
-        const [vat, irpf] = await Promise.all([
-          pending.includes('303') ? estimate303(company.id, year, q) : null,
-          pending.includes('130') && kind === 'autonomo' ? estimate130(company.id, year, q) : null,
-        ])
-        amount = Math.max(0, vat?.result ?? 0) + (irpf?.result ?? 0)
-      }
-      const days = daysTo(open.end, today)
-      urgent.push({
-        key: `deadline:${open.period}`,
-        icon: 'ph:bank',
-        tone: days <= 5 ? 'danger' : 'warning',
-        title: `Presenta ${open.title.toLowerCase()} antes del ${esShort(open.end)}`,
-        detail: [
-          days === 0 ? 'Último día' : `Quedan ${plural(days, 'día', 'días')}`,
-          amount > 0 ? `unos ${eurText0(amount)} a ingresar` : null,
-          `modelos ${pending.join(', ')}`,
-        ].filter(Boolean).join(' · '),
-        action: { label: readOnly ? 'Ver' : 'Cerrar trimestre', to: m ? `/impuestos/cerrar?anio=${year}&t=${m[1]}` : '/impuestos' },
-      })
+  const taxesTo = (d: DeadlineState) => (d.quarter ? `/impuestos/cerrar?anio=${d.year}&t=${d.quarter}` : `/impuestos?anio=${d.year}`)
+  const openNow = upcomingDeadlines(now, kind, 8).filter(d => d.start <= today && daysTo(d.end, today) <= 25)
+  const [late, open] = await Promise.all([
+    overdueDeadlines(company, now),
+    deadlineStates(company, openNow, today).then(list => list.filter(d => d.pending.length > 0)),
+  ])
+  for (const d of late) {
+    urgent.push({
+      key: `deadline-late:${d.period}:${d.models[0]}`,
+      icon: 'ph:bank',
+      tone: 'danger',
+      title: `¿Ya presentaste ${d.pending.length === 1 ? 'el modelo' : 'los modelos'} ${d.pending.join(', ')} de ${d.period}?`,
+      detail: `${d.title} · el plazo acabó el ${esShort(d.end)} y no consta como presentado`,
+      action: { label: readOnly ? 'Ver' : 'Revisar', to: `/calendario?fecha=${d.end}&item=${encodeURIComponent(`tax-${d.period}-${d.models.join('')}`)}` },
+    })
+  }
+  for (const d of open) {
+    let amount = d.amount ?? 0
+    if (d.quarter) {
+      const q = d.quarter as Quarter
+      const [vat, irpf] = await Promise.all([
+        d.pending.includes('303') ? estimate303(company.id, d.year, q) : null,
+        d.pending.includes('130') ? estimate130(company.id, d.year, q) : null,
+      ])
+      amount = Math.max(0, vat?.result ?? 0) + Math.max(0, irpf?.result ?? 0)
     }
+    const days = daysTo(d.end, today)
+    urgent.push({
+      key: `deadline:${d.period}:${d.models[0]}`,
+      icon: 'ph:bank',
+      tone: days <= 5 ? 'danger' : 'warning',
+      title: `Presenta ${lowerFirst(d.title)} antes del ${esShort(d.end)}`,
+      detail: [
+        days === 0 ? 'Último día' : `Quedan ${plural(days, 'día', 'días')}`,
+        amount > 0 ? `unos ${eurText0(amount)} a ingresar` : null,
+        `${d.pending.length === 1 ? 'modelo' : 'modelos'} ${d.pending.join(', ')}`,
+      ].filter(Boolean).join(' · '),
+      action: { label: readOnly ? 'Ver' : d.quarter ? 'Cerrar trimestre' : 'Preparar', to: taxesTo(d) },
+    })
   }
 
   // Gastos del equipo esperando aprobación (solo los ven quienes pueden aprobar)

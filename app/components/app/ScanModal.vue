@@ -31,7 +31,23 @@ const touch = useMediaQuery('(hover: none)')
 interface Category { id: number, kind: string, name: string, deductiblePct: number, accountCode: string | null }
 const categories = ref<Category[]>([])
 
+// Con el documento ya leído, cerrar sin querer obligaría a escanearlo (y pagarlo) otra vez
+const { confirm } = useConfirm()
+const unsaved = () => open.value && step.value === 'result'
+useUnsavedGuard(unsaved)
+const beforeClose = async () => !unsaved() || await confirm({
+  title: '¿Cerrar sin guardar?',
+  body: 'El documento está leído, pero no se ha guardado. Para registrarlo tendrías que escanearlo otra vez.',
+  confirmLabel: 'Cerrar sin guardar',
+  cancelLabel: 'Volver',
+  danger: true,
+})
+
+// Cada apertura empieza de cero: una lectura que siga en marcha de antes se descarta. `immediate`: el
+// layout monta este componente la primera vez que se abre
+let readSeq = 0
 watch(open, (v) => {
+  readSeq++
   if (!v) return
   step.value = 'pick'
   file.value = null
@@ -39,7 +55,7 @@ watch(open, (v) => {
   editing.value = false
   pick.value = state.value.direction
   if (!categories.value.length) $fetch<Category[]>('/api/categories').then(c => (categories.value = c)).catch(() => {})
-})
+}, { immediate: true })
 
 // ─── Lectura ───
 
@@ -48,9 +64,11 @@ const message = ref(0)
 let ticker: ReturnType<typeof setInterval> | undefined
 
 async function read(f: File) {
+  const n = ++readSeq
   file.value = f
   step.value = 'reading'
   message.value = 0
+  clearInterval(ticker)
   ticker = setInterval(() => (message.value = (message.value + 1) % MESSAGES.length), 1700)
   try {
     const body = new FormData()
@@ -58,6 +76,7 @@ async function read(f: File) {
     body.append('lastModified', String(f.lastModified))
     body.append('direction', pick.value)
     const r = await $fetch<ScanReading>('/api/ai/read', { method: 'POST', body })
+    if (n !== readSeq) return
     result.value = r
     invoice.value = r.data ? JSON.parse(JSON.stringify(r.data)) : null
     direction.value = r.direction
@@ -73,11 +92,12 @@ async function read(f: File) {
     guessDeductible()
   }
   catch (err) {
+    if (n !== readSeq) return
     toast.error('No se pudo leer', errorMessage(err))
     step.value = 'pick'
   }
   finally {
-    clearInterval(ticker)
+    if (n === readSeq) clearInterval(ticker)
   }
 }
 
@@ -289,7 +309,7 @@ async function attachToExisting() {
 </script>
 
 <template>
-  <UiModal v-model="open" size="xl" :persistent="saving || step === 'reading'">
+  <UiModal v-model="open" size="xl" label="Escaneo rápido" :persistent="saving || step === 'reading'" :before-close="beforeClose">
     <template #head>
       <div class="head">
         <span class="h-ic" aria-hidden="true"><Icon name="ph:scan" /></span>

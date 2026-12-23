@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, lte, notInArray, sql } from 'drizzle-orm'
+import { and, eq, gte, inArray, lte, ne, notInArray, sql } from 'drizzle-orm'
 
 /**
  * Borradores de los modelos trimestrales con sus casillas, listos para copiar en el formulario
@@ -50,17 +50,24 @@ const TITLES: Record<TaxModel | AnnualModel, string> = {
   347: 'Operaciones con terceros (más de 3.005,06 €)',
 }
 
-/** IVA soportado deducible separado en gastos corrientes y bienes de inversión (casillas 28-31) */
-async function deductibleSplit(companyId: number, from: string, to: string) {
-  const e = tables.expenses
-  const n = (x: ReturnType<typeof sql>) => sql<number>`COALESCE(${x}, 0)`.mapWith(Number)
-  const [r] = await useDb().select({
-    baseCurrent: n(sql`SUM(CASE WHEN ${e.isInvestment} OR ${e.vatTotal} = 0 THEN 0 ELSE ${e.taxBase} * ${e.vatDeductiblePct} / 100 END)`),
-    vatCurrent: n(sql`SUM(CASE WHEN ${e.isInvestment} THEN 0 ELSE ${e.vatTotal} * ${e.vatDeductiblePct} / 100 END)`),
-    baseInvest: n(sql`SUM(CASE WHEN ${e.isInvestment} AND ${e.vatTotal} <> 0 THEN ${e.taxBase} * ${e.vatDeductiblePct} / 100 ELSE 0 END)`),
-    vatInvest: n(sql`SUM(CASE WHEN ${e.isInvestment} THEN ${e.vatTotal} * ${e.vatDeductiblePct} / 100 ELSE 0 END)`),
-  }).from(e).where(and(eq(e.companyId, companyId), approvedExpense(), gte(e.issueDate, from), lte(e.issueDate, to)))
-  return { baseCurrent: round2(r!.baseCurrent), vatCurrent: round2(r!.vatCurrent), baseInvest: round2(r!.baseInvest), vatInvest: round2(r!.vatInvest) }
+/** IVA del periodo con las ventas por tipo: facturas por un lado y rectificativas por otro (van en casillas distintas) */
+async function vatFigures(companyId: number, from: string, to: string) {
+  const vat = await vatPeriod(companyId, from, to)
+  const [invoices, rectifying] = vat.files
+    ? await Promise.all([salesVatByRate(companyId, from, to, 'invoice'), salesVatByRate(companyId, from, to, 'rectifying')])
+    : [[], []]
+  return { ...vat, invoices, rectifying }
+}
+
+/** Avisos comunes del 303 y el 390 según el régimen de IVA y las operaciones del periodo */
+function vatNotes(company: Company, input: InputVat, model: '303' | '390') {
+  const self = input.accrued !== 0
+  return [
+    ...(filesVat(company) ? [] : [`Tu régimen de IVA es ${company.vatRegime === 'exento' ? 'exento' : 'de recargo de equivalencia'}: no presentas el ${model}. Si has cambiado de régimen, indícalo en Ajustes.`]),
+    ...(company.vatRegime === 'criterio_caja' ? ['Estás en criterio de caja, pero estas cifras van por fecha de factura (devengo). Antes de presentar, quita el IVA de lo que aún no has cobrado o pagado y suma el de lo que sí, con el 31 de diciembre del año siguiente como tope.'] : []),
+    ...(self ? [`Las compras con inversión del sujeto pasivo suman en lo devengado y restan en lo deducible. Si la factura vino sin IVA se calcula al ${SELF_VAT_RATE} %: cámbialo si le toca otro tipo.`] : []),
+    ...(input.selfEu.base ? ['Las adquisiciones intracomunitarias se declaran también en el modelo 349.'] : []),
+  ]
 }
 
 function outcomeOf(result: number, model: TaxModel | AnnualModel, quarter: Quarter | null): ModelDraft['outcome'] {
@@ -83,36 +90,15 @@ export async function modelDraft(company: Company, model: TaxModel, year: number
   }
 
   if (model === '303') {
-    const report = await buildReport(company, resolveReportPeriod(year, quarter))
-    const groups = report.vat.charged
-    const boxes: ModelBox[] = []
-    // Régimen general: una fila por tipo (4 %, 10 % y 21 %; otros tipos en la fila más próxima)
-    const rows: Array<[string[], number]> = [[['01', '02', '03'], 4], [['04', '05', '06'], 10], [['07', '08', '09'], 21]]
-    for (const [codes, rate] of rows) {
-      const list = groups.filter(g => (rate === 4 ? g.rate > 0 && g.rate < 7 : rate === 10 ? g.rate >= 7 && g.rate < 15 : g.rate >= 15))
-      const b = round2(list.reduce((s, g) => s + g.base, 0))
-      const v = round2(list.reduce((s, g) => s + g.vat, 0))
-      if (!b && !v) continue
-      boxes.push({ box: codes[0]!, label: `Base imponible al ${rate} %`, value: b }, { box: codes[1]!, label: 'Tipo %', value: rate }, { box: codes[2]!, label: `Cuota al ${rate} %`, value: v })
-    }
-    // Recargo de equivalencia repercutido
-    const re: Array<[string[], number]> = [[['16', '17', '18'], 0.5], [['19', '20', '21'], 1.4], [['22', '23', '24'], 5.2]]
-    for (const [codes, rate] of re) {
-      const list = groups.filter(g => g.surchargeRate === rate)
-      const b = round2(list.reduce((s, g) => s + g.base, 0))
-      const v = round2(list.reduce((s, g) => s + g.surcharge, 0))
-      if (!v) continue
-      boxes.push({ box: codes[0]!, label: `Base recargo ${num2(rate)} %`, value: b }, { box: codes[1]!, label: 'Tipo recargo %', value: rate }, { box: codes[2]!, label: 'Cuota recargo', value: v })
-    }
-    const accrued = round2(report.vat.totals.charged)
-    const d = await deductibleSplit(company.id, from, to)
-    const deductible = round2(d.vatCurrent + d.vatInvest)
-    const result = round2(accrued - deductible)
+    const { input, accrued, deductible, result, invoices, rectifying } = await vatFigures(company.id, from, to)
+    const boxes: ModelBox[] = accruedVatBoxes(invoices, rectifying, input)
     boxes.push(
       { box: '27', label: 'Total cuota devengada', value: accrued, strong: true },
-      { box: '28', label: 'Base de operaciones interiores corrientes', value: d.baseCurrent },
-      { box: '29', label: 'Cuota deducible de operaciones interiores corrientes', value: d.vatCurrent },
-      ...(d.vatInvest ? [{ box: '30', label: 'Base de bienes de inversión', value: d.baseInvest }, { box: '31', label: 'Cuota deducible de bienes de inversión', value: d.vatInvest }] : []),
+      { box: '28', label: 'Base de operaciones interiores corrientes', value: input.current.base },
+      { box: '29', label: 'Cuota deducible de operaciones interiores corrientes', value: input.current.vat },
+      ...(input.invest.vat ? [{ box: '30', label: 'Base de bienes de inversión', value: input.invest.base }, { box: '31', label: 'Cuota deducible de bienes de inversión', value: input.invest.vat }] : []),
+      ...(input.euCurrent.vat ? [{ box: '36', label: 'Base de adquisiciones intracomunitarias corrientes', value: input.euCurrent.base }, { box: '37', label: 'Cuota deducible de adquisiciones intracomunitarias corrientes', value: input.euCurrent.vat }] : []),
+      ...(input.euInvest.vat ? [{ box: '38', label: 'Base de adquisiciones intracomunitarias de bienes de inversión', value: input.euInvest.base }, { box: '39', label: 'Cuota deducible de adquisiciones intracomunitarias de bienes de inversión', value: input.euInvest.vat }] : []),
       { box: '45', label: 'Total a deducir', value: deductible, strong: true },
       { box: '46', label: 'Resultado del régimen general (27 − 45)', value: result, strong: true },
       { box: '64', label: 'Suma de resultados', value: result },
@@ -124,6 +110,7 @@ export async function modelDraft(company: Company, model: TaxModel, year: number
     return {
       ...base, boxes, result, outcome: outcomeOf(result, model, quarter),
       notes: [
+        ...vatNotes(company, input, '303'),
         'Si tienes cuotas a compensar de trimestres anteriores, indícalas en las casillas 110 y 78: el resultado final bajará.',
         ...(quarter === 4 ? ['En el 4T presenta también el resumen anual (modelo 390) si te corresponde.'] : []),
       ],
@@ -132,50 +119,68 @@ export async function modelDraft(company: Company, model: TaxModel, year: number
 
   if (model === '130') {
     // Acumulado desde el 1 de enero hasta el fin del trimestre
-    let paidBefore = 0
-    for (let q = 1 as Quarter; q < quarter; q = (q + 1) as Quarter) paidBefore = round2(paidBefore + (await estimate130(company.id, year, q)).result)
-    const e = await estimate130(company.id, year, quarter)
-    const twenty = round2(Math.max(0, e.netIncome) * 0.2)
-    const previous = round2(twenty - paidBefore - e.withheld)
-    const result = Math.max(0, previous)
+    const [e, filed] = await Promise.all([estimate130(company.id, year, quarter), filed130(company.id, year)])
+    const { previous, result } = e
+    // Desde la casilla 12 el formulario no admite negativos: ahí va un cero
+    const due = Math.max(0, previous)
+    const hardRate = hardExpensesRate(year)
     return {
       ...base,
       boxes: [
         { box: '01', label: 'Ingresos computables (acumulado del año)', value: e.income },
+        ...(e.hardExpenses
+          ? [
+              { box: '', label: 'De la casilla 02 · gastos registrados', value: e.recordedExpenses },
+              { box: '', label: `De la casilla 02 · ${hardRate} % de difícil justificación`, value: e.hardExpenses },
+            ]
+          : []),
         { box: '02', label: 'Gastos fiscalmente deducibles (acumulado)', value: e.expenses },
         { box: '03', label: 'Rendimiento neto (01 − 02)', value: e.netIncome, strong: true },
-        { box: '04', label: '20 % del rendimiento neto', value: twenty },
-        { box: '05', label: 'Pagos fraccionados de trimestres anteriores', value: paidBefore },
+        { box: '04', label: '20 % del rendimiento neto', value: e.twenty },
+        { box: '05', label: 'Pagos fraccionados de trimestres anteriores', value: e.paidBefore },
         { box: '06', label: 'Retenciones e ingresos a cuenta (acumulado)', value: e.withheld },
         { box: '07', label: 'Pago fraccionado previo (04 − 05 − 06)', value: previous },
-        { box: '12', label: 'Suma de pagos fraccionados previos', value: previous },
-        { box: '14', label: 'Diferencia', value: previous },
-        { box: '17', label: 'Total', value: previous },
+        { box: '12', label: 'Suma de pagos fraccionados previos', value: due },
+        { box: '14', label: 'Diferencia', value: due },
+        { box: '17', label: 'Total', value: due },
         { box: '19', label: 'Resultado de la autoliquidación', value: result, strong: true },
       ],
       result,
       outcome: outcomeOf(result, model, quarter),
       notes: [
+        ...(e.hardExpenses ? [`La casilla 02 incluye el ${hardRate} % de gastos de difícil justificación de la estimación directa simplificada, hasta ${num2(HARD_EXPENSES_CAP)} € al año. Quítalo si aplicas la reducción por trabajar para un único cliente: no son compatibles.`] : []),
+        'Los gastos incluyen el IVA que no puedes deducir y el recargo de equivalencia que pagas, por eso pueden superar a los de Informes.',
+        ...(company.vatRegime === 'recargo_equivalencia' ? ['En recargo de equivalencia no liquidas el IVA de tus ventas: por eso cuenta como ingreso.'] : []),
+        ...(quarter > 1 && filed.slice(0, quarter - 1).some(x => x != null) ? ['La casilla 05 toma los 130 que has marcado como presentados. Si en alguno restaste la minoración de la casilla 13, suma aquí lo que restaste.'] : []),
         'Si tus rendimientos netos del año pasado no superaron 12.000 €, puedes aplicar la minoración de la casilla 13 (de 25 € a 100 €).',
-        ...(previous < 0 ? ['El resultado negativo no se devuelve: se descuenta en los siguientes trimestres del año (casilla 15).'] : []),
+        ...(previous < 0 ? ['Este trimestre no se ingresa nada y el negativo no se devuelve: el cálculo es acumulado, así que ya se tiene en cuenta en los siguientes trimestres del año.'] : []),
       ],
     }
   }
 
-  const w = (await withholdings(company.id, from, to))[model === '111' ? 'm111' : 'm115']
+  const { m111, m115: w } = await withholdings(company.id, from, to)
   if (model === '111') {
+    const { work, professionals: pro } = m111
     return {
       ...base,
       boxes: [
-        { box: '07', label: 'Actividades económicas: nº de perceptores', value: w.recipients },
-        { box: '08', label: 'Importe de las percepciones', value: w.base },
-        { box: '09', label: 'Importe de las retenciones', value: w.result },
-        { box: '28', label: 'Total liquidación (suma de retenciones)', value: w.result, strong: true },
-        { box: '30', label: 'Resultado a ingresar', value: w.result, strong: true },
+        { box: '01', label: 'Rendimientos del trabajo: nº de perceptores', value: work.recipients },
+        { box: '02', label: 'Importe de las percepciones (nóminas)', value: work.base },
+        { box: '03', label: 'Importe de las retenciones (nóminas)', value: work.result },
+        { box: '07', label: 'Actividades económicas: nº de perceptores', value: pro.recipients },
+        { box: '08', label: 'Importe de las percepciones (profesionales)', value: pro.base },
+        { box: '09', label: 'Importe de las retenciones (profesionales)', value: pro.result },
+        { box: '28', label: 'Total liquidación (suma de retenciones)', value: m111.result, strong: true },
+        { box: '30', label: 'Resultado a ingresar', value: m111.result, strong: true },
       ],
-      result: w.result,
-      outcome: outcomeOf(w.result, model, quarter),
-      notes: ['Si además pagas nóminas, añade las retenciones de trabajo en las casillas 01 a 06.', ...(w.result ? [] : ['Sin retenciones en el trimestre: si tienes obligación periódica, presenta la declaración negativa.'])],
+      result: m111.result,
+      outcome: outcomeOf(m111.result, model, quarter),
+      notes: [
+        work.base
+          ? 'Las casillas 01 a 03 salen de los gastos de tipo «Nómina» que tienen retención. Si pagas algo en especie, va en las 04 a 06.'
+          : 'Si pagas nóminas, regístralas como gasto de tipo «Nómina» con su retención y saldrán en las casillas 01 a 03.',
+        ...(m111.result ? [] : ['Sin retenciones en el trimestre: si tienes obligación periódica, presenta la declaración negativa.']),
+      ],
     }
   }
   return {
@@ -266,7 +271,7 @@ async function perceptors(companyId: number, year: number, rent: boolean) {
     base: sql<number>`SUM(${e.taxBase})`.mapWith(Number),
     irpf: sql<number>`SUM(${e.irpfTotal})`.mapWith(Number),
   }).from(e).leftJoin(cat, eq(cat.id, e.categoryId)).leftJoin(tables.contacts, eq(tables.contacts.id, e.supplierId))
-    .where(and(eq(e.companyId, companyId), approvedExpense(), gte(e.issueDate, `${year}-01-01`), lte(e.issueDate, `${year}-12-31`), gt(e.irpfTotal, 0), rent ? sql`${isRent}` : sql`NOT ${isRent}`))
+    .where(and(eq(e.companyId, companyId), approvedExpense(), gte(e.issueDate, `${year}-01-01`), lte(e.issueDate, `${year}-12-31`), ne(e.irpfTotal, 0), rent ? sql`${isRent}` : sql`NOT ${isRent}`))
     .groupBy(nifExpr, nameExpr)
   return rows.map(r => ({ nif: r.nif ? normalizeNif(r.nif) : '—', name: r.name, payroll: !!r.payroll, base: round2(r.base), irpf: round2(r.irpf) }))
 }
@@ -284,28 +289,37 @@ export async function annualDraft(company: Company, model: AnnualModel, year: nu
   }
 
   if (model === '390') {
-    const report = await buildReport(company, resolveReportPeriod(year))
-    const d = await deductibleSplit(company.id, from, to)
+    const [{ input, accrued, deductible, result, invoices, rectifying }, { income }] = await Promise.all([vatFigures(company.id, from, to), periodSummary(company.id, from, to)])
     const boxes: ModelBox[] = []
-    for (const g of report.vat.charged.filter(x => x.base || x.vat)) {
+    const pair = (label: string, x: BaseAndVat) => {
+      if (x.base || x.vat) boxes.push({ box: '', label: `${label} (base)`, value: x.base }, { box: '', label: `${label} (cuota)`, value: x.vat })
+    }
+    for (const g of invoices.filter(x => x.base || x.vat)) {
       boxes.push({ box: '', label: `Régimen general · base al ${num2(g.rate)} %`, value: g.base }, { box: '', label: `Cuota al ${num2(g.rate)} %`, value: g.vat })
       if (g.surcharge) boxes.push({ box: '', label: `Recargo de equivalencia ${num2(g.surchargeRate)} %`, value: g.surcharge })
     }
-    const accrued = round2(report.vat.totals.charged)
-    const deductible = round2(d.vatCurrent + d.vatInvest)
-    const result = round2(accrued - deductible)
+    pair('Adquisiciones intracomunitarias', input.selfEu)
+    pair('Otras operaciones con inversión del sujeto pasivo', input.selfOther)
+    pair('Modificación por facturas rectificativas', { base: round2(rectifying.reduce((s, g) => s + g.base, 0)), vat: round2(rectifying.reduce((s, g) => s + g.vat, 0)) })
+    const surchargeChange = round2(rectifying.reduce((s, g) => s + g.surcharge, 0))
+    if (surchargeChange) boxes.push({ box: '', label: 'Modificación del recargo de equivalencia', value: surchargeChange })
     boxes.push(
       { box: '', label: 'Total cuotas de IVA devengadas', value: accrued, strong: true },
-      { box: '', label: 'Deducible · operaciones interiores corrientes (base)', value: d.baseCurrent },
-      { box: '', label: 'Deducible · operaciones interiores corrientes (cuota)', value: d.vatCurrent },
-      ...(d.vatInvest ? [{ box: '', label: 'Deducible · bienes de inversión (base)', value: d.baseInvest }, { box: '', label: 'Deducible · bienes de inversión (cuota)', value: d.vatInvest }] : []),
+      { box: '', label: 'Deducible · operaciones interiores corrientes (base)', value: input.current.base },
+      { box: '', label: 'Deducible · operaciones interiores corrientes (cuota)', value: input.current.vat },
+    )
+    pair('Deducible · bienes de inversión', input.invest)
+    pair('Deducible · adquisiciones intracomunitarias corrientes', input.euCurrent)
+    pair('Deducible · adquisiciones intracomunitarias de inversión', input.euInvest)
+    boxes.push(
       { box: '', label: 'Total cuotas deducibles', value: deductible, strong: true },
       { box: '', label: 'Resultado del régimen general', value: result, strong: true },
-      { box: '', label: 'Volumen total de operaciones (bases del año)', value: round2(report.pnl.income) },
+      { box: '', label: 'Volumen total de operaciones (bases del año)', value: income },
     )
     return {
       ...base, boxes, result, outcome: outcomeOf(result, model, null),
       notes: [
+        ...vatNotes(company, input, '390'),
         'El 390 resume tus cuatro 303 del año: el resultado debe coincidir con la suma de lo que declaraste en ellos.',
         'En el formulario indica también tu actividad (epígrafe IAE) y la prorrata si tienes operaciones exentas.',
       ],

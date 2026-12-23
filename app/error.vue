@@ -5,6 +5,7 @@ import type { NuxtError } from '#app'
 const props = defineProps<{ error: NuxtError }>()
 
 const notFound = computed(() => props.error.statusCode === 404)
+const offline = computed(() => props.error.statusCode === 503)
 useHead({ title: computed(() => `${notFound.value ? 'No encontrado' : 'Algo ha fallado'} · NUMIQ`) })
 
 const home = () => clearError({ redirect: '/' })
@@ -20,14 +21,16 @@ function back() {
     <AppLogo :size="30" class="err-logo" />
     <div class="err-card">
       <span class="err-ic" aria-hidden="true">
-        <Icon :name="notFound ? 'ph:compass' : 'ph:cloud-warning'" />
+        <Icon :name="notFound ? 'ph:compass' : offline ? 'ph:wifi-slash' : 'ph:cloud-warning'" />
       </span>
       <p class="err-code num">{{ error.statusCode || 500 }}</p>
-      <h1>{{ notFound ? 'Esta página no existe' : 'Algo ha fallado' }}</h1>
+      <h1>{{ notFound ? 'Esta página no existe' : offline ? 'No hay conexión con NUMIQ' : 'Algo ha fallado' }}</h1>
       <p class="err-text">
         {{ notFound
           ? 'Puede que el enlace esté mal escrito o que lo que buscabas se haya movido o borrado.'
-          : 'No es culpa tuya. Vuelve a intentarlo en unos segundos; si sigue pasando, escríbenos.' }}
+          : offline
+            ? 'Comprueba tu conexión a internet y reinténtalo. Tus datos están a salvo.'
+            : 'No es culpa tuya. Vuelve a intentarlo en unos segundos; si sigue pasando, escríbenos.' }}
       </p>
       <div class="err-acts">
         <UiButton v-if="notFound" icon="ph:arrow-left" @click="back">Volver</UiButton>

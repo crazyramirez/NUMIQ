@@ -67,7 +67,11 @@ interface SalesDoc {
   canEdit?: boolean
   sign?: boolean | null
   signatureId?: number | null
+  /** Ficha del cliente (también archivada) y sus datos tal y como están en el documento */
+  contact?: { name: string } | null
+  customer?: { name: string } | null
 }
+type SourceDoc = SalesDoc & { number: string }
 
 const props = defineProps<{ kind: Kind, id?: number }>()
 
@@ -83,15 +87,34 @@ const base = computed(() => (isQuote.value ? '/presupuestos' : '/facturas'))
 const { href: listHref } = useBackTo(base)
 const rectifiesQuery = Number(route.query.rectifica) || null
 
-const [{ data: company }, { data: contacts, refresh: refreshContacts }, { data: items, refresh: refreshItems }, { data: allSeries }, { data: doc }, { data: source }, { data: design }] = await Promise.all([
+const notAsked = <T,>() => Promise.resolve({ data: ref<T | null>(null), error: ref<unknown>(null), refresh: async () => {} })
+const [{ data: company }, { data: contacts, refresh: refreshContacts }, { data: items, refresh: refreshItems }, { data: allSeries }, { data: doc, error: docError, refresh: refreshDoc }, { data: source, error: sourceError, refresh: refreshSource }, { data: design }] = await Promise.all([
   useFetch<Record<string, any>>('/api/companies/current'),
-  useFetch<Contact[]>('/api/contacts', { query: { role: 'client', limit: 500 } }),
+  useFetch<Contact[]>('/api/contacts', { query: { role: 'client' } }),
   useFetch<CatalogItem[]>('/api/items'),
   useFetch<Array<{ id: number, kind: string, name: string, prefix: string, nextNumber: string, isDefault: boolean }>>('/api/series'),
-  props.id ? useFetch<SalesDoc>(`/api/sales/${props.id}`) : Promise.resolve({ data: ref<SalesDoc | null>(null) }),
-  rectifiesQuery ? useFetch<SalesDoc & { number: string, customer: { name: string } | null }>(`/api/sales/${rectifiesQuery}`) : Promise.resolve({ data: ref<(SalesDoc & { number: string }) | null>(null) }),
+  props.id ? useFetch<SalesDoc>(`/api/sales/${props.id}`) : notAsked<SalesDoc>(),
+  rectifiesQuery ? useFetch<SourceDoc>(`/api/sales/${rectifiesQuery}`) : notAsked<SourceDoc>(),
   useFetch<{ design: InvoiceDesign, logoUrl: string | null }>('/api/invoice-design'),
 ])
+
+// Sin el documento no hay editor: un formulario en blanco guardaría vacía la factura de verdad. No es reactivo
+// a propósito: el formulario se rellena una vez, al entrar
+const loadFailed = (!!props.id && !doc.value) || (!!rectifiesQuery && !source.value)
+const retrying = ref(false)
+async function retryLoad() {
+  retrying.value = true
+  await Promise.all([refreshDoc(), refreshSource()])
+  if ((!props.id || doc.value) && (!rectifiesQuery || source.value)) window.location.reload()
+  else retrying.value = false
+}
+
+// El cliente del documento, aunque esté archivado
+async function addOwnContact() {
+  const own = doc.value ?? source.value
+  contacts.value = await withContact(contacts.value ?? [], own?.contactId, own?.contact ?? own?.customer)
+}
+await addOwnContact()
 
 // Una rectificativa se crea a partir de la factura original
 const kind = ref<Kind>(source.value ? 'rectifying' : (doc.value?.kind ?? props.kind))
@@ -213,6 +236,7 @@ function editContact() {
 
 async function onContactSaved(id: number) {
   await refreshContacts()
+  await addOwnContact()
   if (form.contactId !== id) form.contactId = id
   else applyContactDefaults()
 }
@@ -249,7 +273,8 @@ function setTerm(days: number) {
   form.dueDate = addDaysISO(form.issueDate, days)
 }
 watch(() => form.issueDate, (d, old) => {
-  if (old && form.dueDate) form.dueDate = addDaysISO(d, daysUntil(form.dueDate) - daysUntil(old))
+  // Al borrar la fecha para escribir otra, `d` llega vacía
+  if (d && old && form.dueDate) form.dueDate = addDaysISO(d, daysUntil(form.dueDate) - daysUntil(old))
 })
 const showOperationDate = ref(!!form.operationDate)
 const showReference = ref(!!form.customerReference)
@@ -570,7 +595,8 @@ function nextStep() {
   else if (step.value === 2) {
     errors.lines = linesError()
     if (errors.lines) {
-      toast.error(conceptless.value ? 'Falta la descripción o el importe' : 'Falta un concepto', conceptless.value ? errors.lines : 'Escribe qué facturas o búscalo en tu catálogo.')
+      if (conceptless.value) toast.error('Falta la descripción o el importe', errors.lines)
+      else toast.error(validLines.value.length ? errors.lines : 'Falta un concepto', 'Escribe qué facturas o búscalo en tu catálogo.')
       return
     }
     goStep(3)
@@ -578,7 +604,12 @@ function nextStep() {
 }
 
 function linesError() {
-  if (!conceptless.value) return validLines.value.length ? null : 'Añade al menos un concepto'
+  if (!conceptless.value) {
+    // Con precio y sin descripción no llegaría a la factura: se pide en vez de perder el importe
+    const i = form.lines.findIndex(l => l.unitPrice != null && !l.description.trim())
+    if (i >= 0) return `Falta la descripción en la línea ${i + 1}`
+    return validLines.value.length ? null : 'Añade al menos un concepto'
+  }
   if (!richToPlain(form.description)?.trim()) return 'Describe el trabajo en la descripción'
   return validLines.value.length ? null : 'Indica la base imponible'
 }
@@ -598,13 +629,26 @@ function validate(issue: boolean) {
   return !errors.contact && !errors.lines
 }
 
+// Un guardado cada vez, también mientras se pregunta «¿Emitir?»: con Ctrl+S repetido saldrían dos facturas
+let busy = false
 async function save(issue: boolean) {
+  if (busy || loadFailed) return
+  busy = true
+  try {
+    await send(issue)
+  }
+  finally {
+    busy = false
+  }
+}
+
+async function send(issue: boolean) {
   if (pageUploads.value) {
     toast.info('Subiendo imágenes…', 'Espera a que terminen de subirse para guardar.')
     return
   }
   if (!validate(issue)) {
-    toast.error('Revisa la factura', errors.contact ?? errors.lines ?? undefined)
+    toast.error(isQuote.value ? 'Revisa el presupuesto' : 'Revisa la factura', errors.contact ?? errors.lines ?? undefined)
     // En el móvil, al paso donde está lo que falta
     if (errors.contact) goStep(1)
     else if (errors.lines) goStep(2)
@@ -698,14 +742,19 @@ function goBack() {
 
 onBeforeRouteLeave(async () => {
   if (!dirty.value || saving.value) return true
-  return confirm({ title: '¿Salir sin guardar?', body: 'Perderás los cambios de este documento.', confirmLabel: 'Salir sin guardar', danger: true })
+  const ok = await confirm({ title: '¿Salir sin guardar?', body: 'Perderás los cambios de este documento.', confirmLabel: 'Salir sin guardar', danger: true })
+  if (ok) discardUnsavedChanges()
+  return ok
 })
 
+useUnsavedGuard(dirty)
+
 useEventListener('keydown', (e: KeyboardEvent) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === 's') {
-    e.preventDefault()
-    save(false)
-  }
+  if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 's') return
+  e.preventDefault()
+  // Con la tecla mantenida o una ventana encima (confirmación, ficha del cliente…) no se guarda la factura
+  if (e.repeat || document.querySelector('[role="dialog"][aria-modal="true"]')) return
+  save(false)
 })
 
 const accent = computed(() => design.value?.design.accentColor || company.value?.brandColor || '#4f46e5')
@@ -768,7 +817,12 @@ const R_CODES = [
 </script>
 
 <template>
-  <div class="editor" :data-step="step">
+  <div v-if="loadFailed" class="page">
+    <UiLoadError :title="isQuote ? 'No hemos podido abrir el presupuesto' : 'No hemos podido abrir la factura'" :error="docError ?? sourceError" :loading="retrying" @retry="retryLoad">
+      <UiButton variant="ghost" @click="goBack">Volver</UiButton>
+    </UiLoadError>
+  </div>
+  <div v-else class="editor" :data-step="step">
     <!-- Barra superior -->
     <div class="ed-bar">
       <div class="ed-bar-in">
@@ -1405,8 +1459,8 @@ const R_CODES = [
   --border-strong: #d3d7df;
   --text: #11141b;
   --text-2: #3f4654;
-  --text-3: #626a79;
-  --text-4: #9aa1ae;
+  --text-3: #555d6b;
+  --text-4: #646c7b;
   --brand-text: var(--p-accent);
   --brand-soft: color-mix(in srgb, var(--p-accent) 10%, white);
   color: var(--text);

@@ -12,8 +12,10 @@
  */
 export function round2(n: number) {
   const abs = Math.abs(n)
+  // Restos de coma flotante (3,55e-15): JavaScript ya los escribe con exponente y «3.55e-15e2» no es un número
+  if (abs < 1e-6) return 0
   const r = Number(`${Math.round(Number(`${abs}e2`))}e-2`)
-  return n < 0 ? -r : r
+  return n < 0 && r ? -r : r
 }
 
 /**
@@ -21,7 +23,7 @@ export function round2(n: number) {
  * (en coma flotante saldría 152,3249999… → 152,32).
  */
 export function pctOf(amount: number, rate: number) {
-  const cents = Math.round(Number(`${amount}e2`))
+  const cents = Math.abs(amount) < 1e-6 ? 0 : Math.round(Number(`${amount}e2`))
   const basisPoints = Math.round(Number(`${rate}e2`))
   const raw = cents * basisPoints / 10000
   return Math.sign(raw) * Math.round(Math.abs(raw)) / 100

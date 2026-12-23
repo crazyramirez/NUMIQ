@@ -55,7 +55,9 @@ export function deadlinesForYear(year: number, kind: 'autonomo' | 'sociedad'): F
   const quarterly = kind === 'autonomo' ? ['303', '130', '111', '115'] : ['303', '111', '115']
   const list: FiscalDeadline[] = [
     deadline([...quarterly], 'Trimestrales 4T', `4T ${year - 1}`, new Date(year, 0, 1), new Date(year, 0, 30)),
-    deadline(['390', '190', '180'], 'Resúmenes anuales', `${year - 1}`, new Date(year, 0, 1), new Date(year, 0, 31)),
+    // El 390 va con el 303 del 4T (30 de enero); los de retenciones tienen un día más
+    deadline(['390'], 'Resumen anual de IVA', `${year - 1}`, new Date(year, 0, 1), new Date(year, 0, 30)),
+    deadline(['190', '180'], 'Resúmenes anuales de retenciones', `${year - 1}`, new Date(year, 0, 1), new Date(year, 0, 31)),
     deadline(['347'], 'Operaciones con terceros', `${year - 1}`, new Date(year, 1, 1), new Date(year, 2, 0)),
     deadline([...quarterly], 'Trimestrales 1T', `1T ${year}`, new Date(year, 3, 1), new Date(year, 3, 20)),
     deadline([...quarterly], 'Trimestrales 2T', `2T ${year}`, new Date(year, 6, 1), new Date(year, 6, 20)),
@@ -80,6 +82,12 @@ export function upcomingDeadlines(from: Date, kind: 'autonomo' | 'sociedad', cou
     .filter(d => d.end >= today)
     .slice(0, count)
 }
+
+/** «Pago fraccionado IS» → «pago fraccionado IS», para seguir una frase sin estropear las siglas */
+export const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1)
+
+/** ¿Presenta IVA (303 y 390)? Los exentos y el comercio en recargo de equivalencia no lo liquidan */
+export const filesVat = (company: { vatRegime?: string | null }) => company.vatRegime !== 'exento' && company.vatRegime !== 'recargo_equivalencia'
 
 export const MODEL_NAMES: Record<string, string> = {
   '303': 'IVA trimestral',

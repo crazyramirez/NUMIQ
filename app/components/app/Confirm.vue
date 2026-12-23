@@ -9,7 +9,7 @@ const open = computed({
 </script>
 
 <template>
-  <UiModal v-model="open" size="sm">
+  <UiModal v-model="open" size="sm" :label="state?.title">
     <div v-if="state" class="confirm">
       <div class="ic" :class="{ danger: state.danger }" aria-hidden="true">
         <Icon :name="state.danger ? 'ph:warning-fill' : 'ph:question-fill'" />
@@ -18,8 +18,9 @@ const open = computed({
       <p v-if="state.body">{{ state.body }}</p>
     </div>
     <template #footer>
-      <UiButton @click="settle(false)">{{ state?.cancelLabel ?? 'Cancelar' }}</UiButton>
-      <UiButton :variant="state?.danger ? 'danger' : 'primary'" autofocus @click="settle(true)">{{ state?.confirmLabel ?? 'Confirmar' }}</UiButton>
+      <!-- Si borra o descarta algo, Intro no lo confirma: el foco empieza en «Cancelar» -->
+      <UiButton :autofocus="state?.danger || undefined" @click="settle(false)">{{ state?.cancelLabel ?? 'Cancelar' }}</UiButton>
+      <UiButton :variant="state?.danger ? 'danger' : 'primary'" :autofocus="!state?.danger || undefined" @click="settle(true)">{{ state?.confirmLabel ?? 'Confirmar' }}</UiButton>
     </template>
   </UiModal>
 </template>

@@ -199,6 +199,8 @@ export function packFilename(company: Pick<Company, 'tradeName' | 'legalName'>, 
 const MAX_ATTACH = 18 * 1024 * 1024
 
 export async function sendPack(company: Company, user: { id: number, email: string }, pack: typeof tables.advisorPacks.$inferSelect, input: { to: string[], cc: string[], subject: string, message: string, site: string }) {
+  limitUse('pack-send', { userId: user.id, companyId: company.id }, 30, 60 * 60_000, 'Has enviado muchos paquetes seguidos: espera un rato')
+  await assertCanSendMail(company.id, user.id, input.to.length + input.cc.length)
   const brand = company.tradeName || company.legalName
   const design = await getCompanyDesign(company)
   const c = pack.contents

@@ -31,7 +31,7 @@ export default defineEventHandler(async (event) => {
   const c = tables.aiConversations
   const m = tables.aiMessages
   const actor = { id: user.id, name: user.name, role }
-  const ctx = { company, actor, ip: getRequestIP(event, { xForwardedFor: true }) ?? null }
+  const ctx = { company, actor, ip: clientIp(event) }
 
   let conversationId = input.conversationId ?? null
   let pending: ActionView[] = []
