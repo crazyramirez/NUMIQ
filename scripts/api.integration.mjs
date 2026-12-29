@@ -127,7 +127,14 @@ try {
   assert.equal(page.headers.get('x-frame-options'), 'SAMEORIGIN')
   assert.ok(/<script/.test(html))
   assert.equal((await fetch(`${base}/pdfjs/cmaps/UniJIS-UTF16-H.bcmap`)).status, 200)
+  assert.equal(page.headers.get('cache-control'), 'no-cache')
   ok('cabeceras de seguridad y tablas del visor de PDF')
+
+  // Si no fuera la misma compilación, el aviso «Nueva versión» no se iría nunca
+  const version = await fetch(`${base}/api/version`)
+  assert.equal(version.headers.get('cache-control'), 'no-store')
+  assert.equal((await version.json()).id, /buildId:"([^"]+)"/.exec(html)?.[1])
+  ok('la versión que anuncia el servidor es la de la página')
 
   const me = new Client()
   const weak = await me.raw('/api/auth/register', { method: 'POST', body: { name: 'Titular', email: 'titular@prueba.test', password: 'password123' } })

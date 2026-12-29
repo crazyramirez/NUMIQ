@@ -37,5 +37,7 @@ export default defineNitroPlugin((nitro) => {
     response.headers ??= {}
     response.headers['content-security-policy'] = contentPolicy(response.body)
     delete response.headers['x-powered-by']
+    // La página lleva los nombres de los archivos de su versión: guardada, abriría una que ya no está
+    response.headers['cache-control'] ??= 'no-cache'
   })
 })

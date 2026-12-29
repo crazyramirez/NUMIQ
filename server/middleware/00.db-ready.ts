@@ -1,7 +1,7 @@
 export default defineEventHandler(async (event) => {
   if (!event.path.startsWith('/api/')) return
-  // La sesión vive en una cookie cifrada: no necesita base de datos
-  if (event.path.startsWith('/api/_auth/')) return
+  // La sesión vive en una cookie cifrada y la versión va en el código: no necesitan base de datos
+  if (event.path.startsWith('/api/_auth/') || event.path === '/api/version') return
   try {
     await ensureDbReady()
   }

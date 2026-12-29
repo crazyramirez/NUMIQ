@@ -1,19 +1,20 @@
-/** Build desde el que se pulsó «Actualizar»: al arrancar la versión nueva se confirma con un aviso */
-export const UPDATED_FROM_KEY = 'numiq-updated-from'
+/** «build de antes → build nuevo» al actualizar: la página que arranca sabe si la actualización ha llegado */
+export const UPDATED_KEY = 'numiq-updated'
 
 /**
  * Nueva versión publicada. Tras un despliegue, las pestañas abiertas siguen con el código anterior hasta
  * recargar: el plugin app-update la detecta y AppToasts muestra el aviso «Actualizar».
  */
 export function useAppUpdate() {
-  const state = useState('appUpdate', () => ({ latest: '', dismissed: '' }))
+  const state = useState('appUpdate', () => ({ latest: '', dismissed: '', failed: '' }))
   const buildId = useRuntimeConfig().app.buildId
 
-  const available = computed(() => !!state.value.latest && state.value.latest !== buildId)
+  // Si ya se recargó por esta versión y no llegó, insistir solo repetiría la recarga: se espera a la siguiente
+  const available = computed(() => !!state.value.latest && state.value.latest !== buildId && state.value.latest !== state.value.failed)
 
   function apply(path?: string) {
     try {
-      sessionStorage.setItem(UPDATED_FROM_KEY, buildId)
+      sessionStorage.setItem(UPDATED_KEY, `${buildId} ${state.value.latest}`)
     }
     catch {
       // Sin sessionStorage: se actualiza igual, sin el aviso de confirmación

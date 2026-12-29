@@ -448,6 +448,13 @@ En el código, el modo escritorio se consulta con `isDesktop()` en el servidor (
    bash scripts/plesk-deploy.sh
    ```
    Instala, compila y solo publica la nueva versión si el build sale bien. Registro en `logs/deploy.log`.
+
+   Dos ajustes para que no haya compilaciones de más:
+   - **Webhook de GitHub** (repositorio → Settings → Webhooks): solo el evento *push*. Con «todos los eventos», cada paso de GitHub Actions lanzaría un despliegue.
+   - **Pasos de redespliegue del módulo Node.js de Plesk**: apagados, porque el script ya instala, compila y reinicia. Si los dos compilan a la vez, se pisan los archivos. Por SSH:
+     ```bash
+     plesk ext nodejs --update -domain tu-dominio -redeploy-install false -redeploy-build false -redeploy-start false
+     ```
 3. **Node.js.** Versión 24, archivo de inicio `.output/server/index.mjs` y raíz del documento `.output/public`. La raíz del documento tiene que ser esa: si fuera la carpeta de la app, el `.env` se podría descargar desde la web.
 4. **`.env`** en la carpeta de la app (junto a `package.json`). La app lo lee al arrancar; si hay variables en el panel Node.js, mandan esas.
    ```ini

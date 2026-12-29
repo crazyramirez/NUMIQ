@@ -4,7 +4,7 @@ const CHECK_EVERY = 5 * 60_000
 const MIN_GAP = 30_000
 
 /**
- * Detecta que se ha publicado una versión nueva: Nuxt deja el id del último build en _nuxt/builds/latest.json.
+ * Detecta que se ha publicado una versión nueva: el servidor dice qué compilación está sirviendo (/api/version).
  * Al cambiar de pantalla se actualiza sola con una carga completa; si no, AppToasts ofrece «Actualizar».
  */
 export default defineNuxtPlugin((nuxtApp) => {
@@ -14,25 +14,27 @@ export default defineNuxtPlugin((nuxtApp) => {
   const toast = useToast()
 
   // Arranque tras actualizar: confirmarlo con la versión nueva
-  let from: string | null = null
+  let from: string | undefined
+  let target: string | undefined
   try {
-    from = sessionStorage.getItem(UPDATED_FROM_KEY)
-    sessionStorage.removeItem(UPDATED_FROM_KEY)
+    [from, target] = (sessionStorage.getItem(UPDATED_KEY) ?? '').split(' ')
+    sessionStorage.removeItem(UPDATED_KEY)
   }
   catch {
     // Sin sessionStorage no hay confirmación
   }
   if (from && from !== config.app.buildId) onNuxtReady(() => toast.success('NUMIQ actualizado', `Versión ${config.public.appVersion}`))
+  else if (from && target) update.state.value = { ...update.state.value, failed: target }
 
   if (import.meta.dev) return
 
-  const url = joinURL(config.app.baseURL, config.app.buildAssetsDir, 'builds/latest.json')
+  const url = joinURL(config.app.baseURL, 'api/version')
   let last = 0
   async function check() {
     if (document.visibilityState !== 'visible' || !navigator.onLine || Date.now() - last < MIN_GAP) return
     last = Date.now()
     try {
-      const meta = await $fetch<{ id?: string }>(`${url}?t=${last}`, { cache: 'no-store' })
+      const meta = await $fetch<{ id?: string }>(url, { cache: 'no-store' })
       if (meta?.id) update.state.value = { ...update.state.value, latest: meta.id }
     }
     catch {

@@ -19,6 +19,8 @@ export interface ChangeEntry {
 }
 
 export const CHANGELOG: readonly ChangeEntry[] = Object.freeze([
+  // ─── 29 de diciembre de 2026 ───
+  { at: '2026-12-29T23:00', kind: 'fixed', area: 'General', icon: 'ph:arrow-clockwise', title: '«Actualizar» ya no vuelve a aparecer', body: 'El aviso «Nueva versión» podía salir una y otra vez aunque pulsaras el botón, y la app se recargaba entera al cambiar de pantalla. Ahora solo sale cuando de verdad hay una versión distinta y, si la recarga no la trae, no insiste.' },
   // ─── 23 de diciembre de 2026 ───
   { at: '2026-12-23T18:30', kind: 'fixed', area: 'Impuestos', icon: 'ph:calendar-check', title: 'Los plazos de Hacienda ya no salen siempre en rojo', body: 'Cada plazo del calendario lleva el color de cómo está: verde azulado si aún hay tiempo, naranja si queda poco, gris si está presentado o no toca pagar, y rojo solo si terminó sin marcarse como presentado. El pago fraccionado de Sociedades (202) usa la cuota del ejercicio correcto en cada plazo y, si pones 0 porque no hubo beneficios, deja de avisar.', to: '/calendario' },
   { at: '2026-12-23T18:29', kind: 'new', area: 'Impuestos', icon: 'ph:seal-check', title: '«Ya lo presenté» con un clic', body: 'Si presentaste un modelo por tu cuenta o lo hizo tu gestoría, márcalo desde el propio plazo del calendario, desde Impuestos o pidiéndoselo al asistente. Deja de avisar y se puede deshacer.', to: '/impuestos' },
