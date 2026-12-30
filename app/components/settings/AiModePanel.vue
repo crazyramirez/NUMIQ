@@ -1,44 +1,12 @@
 <script setup lang="ts">
-import type { AiMode, AiModesReport } from '#shared/utils/ai-models'
-import { AI_MODE_INFO, AI_MODES, aiModelLabel, DEFAULT_AI_MODE } from '#shared/utils/ai-models'
+import type { AiModeStatus } from '~/composables/useAiMode'
 
 /** Modo de IA: qué modelos usa NUMIQ y cuánto cuestan. Lo elige quien pone la clave; los demás lo ven */
-const props = defineProps<{ status: { source: 'own' | 'owner' | null, ownerName: string | null, mode: AiMode | null } }>()
+const props = defineProps<{ status: AiModeStatus }>()
 const emit = defineEmits<{ changed: [] }>()
 
-const toast = useToast()
-const editable = computed(() => props.status.source === 'own' && !!props.status.mode)
-const { data } = await useFetch<AiModesReport>('/api/ai/modes', { lazy: true, immediate: editable.value })
-
-const choice = ref<AiMode | null>(props.status.mode)
-watch(() => props.status.mode, m => (choice.value = m))
-const saving = ref(false)
-
-const money = (m: { usd: number | null, eur: number | null } | null | undefined) =>
-  m?.usd == null ? null : m.eur == null ? aiMoney(m.usd, 'usd') : aiMoney(m.eur, 'eur')
-
-const options = computed(() => AI_MODES.map((id) => {
-  const info = AI_MODE_INFO[id]
-  return { id, ...info, models: [`Asistente ${aiModelLabel(info.chat)}`, `Documentos ${aiModelLabel(info.docs)}`], cost: money(data.value?.estimates.find(e => e.id === id)) }
-}))
-
-async function choose(mode: AiMode) {
-  if (saving.value || mode === props.status.mode) return
-  choice.value = mode
-  saving.value = true
-  try {
-    await $fetch('/api/ai/mode', { method: 'PUT', body: { mode } })
-    emit('changed')
-    toast.success(`Modo ${AI_MODE_INFO[mode].label}`, 'Se usa desde la próxima pregunta o documento')
-  }
-  catch (err) {
-    choice.value = props.status.mode
-    toast.error('No se pudo cambiar el modo', errorMessage(err))
-  }
-  finally {
-    saving.value = false
-  }
-}
+const { choice, editable, options, actual, saving, choose } = useAiMode(() => props.status, () => emit('changed'))
+const current = computed(() => options.value.find(o => o.id === choice.value))
 </script>
 
 <template>
@@ -52,17 +20,17 @@ async function choose(mode: AiMode) {
           <span class="top">
             <Icon :name="o.icon" class="ic" aria-hidden="true" />
             <strong class="name">{{ o.label }}</strong>
-            <UiBadge v-if="o.id === DEFAULT_AI_MODE" tone="brand" size="sm">Recomendado</UiBadge>
+            <UiBadge v-if="o.recommended" tone="brand" size="sm">Recomendado</UiBadge>
             <Icon :name="choice === o.id ? 'ph:check-circle-fill' : 'ph:circle'" class="mark" aria-hidden="true" />
           </span>
           <span class="txt">{{ o.text }}</span>
-          <span class="models"><span v-for="m in o.models" :key="m">{{ m }}</span></span>
+          <span class="models"><span>Asistente {{ o.chatModel }}</span><span>Documentos {{ o.docsModel }}</span></span>
           <span v-if="o.cost" class="cost"><strong class="tnum">≈ {{ o.cost }}</strong> al mes con tu uso</span>
         </label>
       </div>
-      <p v-if="data?.actual" class="note"><Icon name="ph:info" aria-hidden="true" /><span>Estimado con lo que has usado la IA en los últimos 30 días, que te costó {{ money(data.actual) }}. Si los importes de una factura no cuadran, se relee con un modelo superior.</span></p>
+      <p v-if="actual" class="note"><Icon name="ph:info" aria-hidden="true" /><span>Estimado con lo que has usado la IA en los últimos 30 días, que te costó {{ actual }}. Si los importes de una factura no cuadran, se relee con un modelo superior.</span></p>
     </template>
-    <p v-else-if="status.mode" class="muted sub">Usas el modo <strong>{{ AI_MODE_INFO[status.mode].label }}</strong>, que ha elegido {{ status.ownerName ?? 'quien pone la clave' }}. Solo puede cambiarlo quien pone la clave de OpenAI.</p>
+    <p v-else-if="current" class="muted sub">Usas el modo <strong>{{ current.label }}</strong>, que ha elegido {{ status.ownerName ?? 'quien pone la clave' }}. Solo puede cambiarlo quien pone la clave de OpenAI.</p>
     <p v-else class="muted sub">Quien administra este servidor ha fijado los modelos de IA.</p>
   </UiCard>
 </template>

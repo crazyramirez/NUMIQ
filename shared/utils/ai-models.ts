@@ -10,6 +10,8 @@ export interface AiModeInfo {
   label: string
   icon: string
   text: string
+  /** Para qué va bien, en pocas palabras */
+  brief: string
   chat: string
   docs: string
   review: string
@@ -20,6 +22,7 @@ export const AI_MODE_INFO: Readonly<Record<AiMode, AiModeInfo>> = Object.freeze(
     label: 'Ahorro',
     icon: 'ph:leaf',
     text: 'El más barato. Va bien para consultas sencillas; en cambios delicados, revisa la propuesta.',
+    brief: 'consultas sencillas',
     chat: 'gpt-6-luna',
     docs: 'gpt-6-luna',
     review: 'gpt-6.1-terra',
@@ -28,6 +31,7 @@ export const AI_MODE_INFO: Readonly<Record<AiMode, AiModeInfo>> = Object.freeze(
     label: 'Equilibrado',
     icon: 'ph:scales',
     text: 'Acierta en el día a día gastando poco. Es el que mejor resultado dio por lo que cuesta.',
+    brief: 'el día a día',
     chat: 'gpt-6.1-terra',
     docs: 'gpt-6-luna',
     review: 'gpt-6.1-terra',
@@ -36,6 +40,7 @@ export const AI_MODE_INFO: Readonly<Record<AiMode, AiModeInfo>> = Object.freeze(
     label: 'Preciso',
     icon: 'ph:target',
     text: 'Para preguntas fiscales difíciles y cambios en muchos registros.',
+    brief: 'preguntas difíciles',
     chat: 'gpt-6.2-sol',
     docs: 'gpt-6.1-terra',
     review: 'gpt-6.2-sol',
@@ -44,6 +49,7 @@ export const AI_MODE_INFO: Readonly<Record<AiMode, AiModeInfo>> = Object.freeze(
     label: 'Máximo',
     icon: 'ph:crown-simple',
     text: 'El modelo más avanzado de OpenAI. Es el más caro.',
+    brief: 'lo más avanzado',
     chat: 'gpt-6.3-astra',
     docs: 'gpt-6.2-sol',
     review: 'gpt-6.3-astra',

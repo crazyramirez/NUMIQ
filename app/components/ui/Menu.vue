@@ -5,10 +5,17 @@ export interface MenuItem {
   label?: string
   icon?: string
   hint?: string
+  /** Segunda línea, más pequeña */
+  sub?: string
+  badge?: string
+  /** Una opción entre varias: la elegida es la que tiene `active` */
+  radio?: boolean
   to?: string
   danger?: boolean
   divider?: boolean
   heading?: string
+  /** Texto que solo informa */
+  note?: string
   active?: boolean
   onClick?: () => void
 }
@@ -35,7 +42,7 @@ onMounted(announce)
 watch(open, async (v) => {
   await nextTick()
   announce()
-  if (v) itemEls()[0]?.focus({ preventScroll: true })
+  if (v) (panel.value?.querySelector<HTMLElement>('[aria-checked="true"]') ?? itemEls()[0])?.focus({ preventScroll: true })
 })
 
 function run(item: MenuItem) {
@@ -72,12 +79,17 @@ function onKey(e: KeyboardEvent) {
         <div v-if="open" ref="panel" class="panel" :class="{ up: placedUp }" :style="style" role="menu" @keydown="onKey">
           <template v-for="(item, i) in items" :key="i">
             <hr v-if="item.divider" class="divider sep">
-            <p v-else-if="item.heading" class="heading">{{ item.heading }}</p>
-            <button v-else type="button" role="menuitem" class="item" :class="{ danger: item.danger, active: item.active }" @click="run(item)">
+            <p v-else-if="item.heading" class="heading">{{ item.heading }}<span v-if="item.hint" class="h-hint">{{ item.hint }}</span></p>
+            <p v-else-if="item.note" class="note">{{ item.note }}</p>
+            <button v-else type="button" :role="item.radio ? 'menuitemradio' : 'menuitem'" :aria-checked="item.radio ? !!item.active : undefined" class="item" :class="{ danger: item.danger, active: item.active, two: item.sub }" @click="run(item)">
               <Icon v-if="item.icon" :name="item.icon" class="ic" aria-hidden="true" />
-              <span class="grow truncate">{{ item.label }}</span>
-              <span v-if="item.hint" class="hint-k">{{ item.hint }}</span>
-              <Icon v-if="item.active" name="ph:check" class="check" aria-hidden="true" />
+              <span v-if="item.sub" class="grow lines">
+                <span class="l-top"><span class="truncate">{{ item.label }}</span><UiBadge v-if="item.badge" tone="brand" size="sm">{{ item.badge }}</UiBadge></span>
+                <span class="l-sub truncate">{{ item.sub }}</span>
+              </span>
+              <span v-else class="grow truncate">{{ item.label }}</span>
+              <span v-if="item.hint" class="hint-k tnum">{{ item.hint }}</span>
+              <Icon v-if="item.active || item.radio" name="ph:check" class="check" :class="{ off: !item.active }" aria-hidden="true" />
             </button>
           </template>
         </div>
@@ -150,9 +162,57 @@ function onKey(e: KeyboardEvent) {
   color: var(--brand-text);
 }
 
+.check.off {
+  visibility: hidden;
+}
+
 .hint-k {
   font-size: var(--text-xs);
   color: var(--text-4);
+}
+
+.item.two {
+  height: auto;
+  min-height: 46px;
+  padding-block: 6px;
+}
+
+.two.active {
+  color: var(--text);
+  background: var(--brand-soft);
+}
+
+.two.active .ic {
+  color: var(--brand-text);
+}
+
+.lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.l-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.l-sub {
+  font-size: var(--text-xs);
+  font-weight: 450;
+  color: var(--text-3);
+}
+
+.two .hint-k {
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.note {
+  padding: 4px 10px 8px;
+  font-size: var(--text-sm);
+  color: var(--text-2);
 }
 
 .heading {
@@ -162,6 +222,13 @@ function onKey(e: KeyboardEvent) {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-4);
+}
+
+.h-hint {
+  float: right;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .sep {

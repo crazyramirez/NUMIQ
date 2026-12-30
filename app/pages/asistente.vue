@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { AiActionView } from '#shared/types/assistant'
+import type { AiModeStatus } from '~/composables/useAiMode'
 import type { CtxItem, CtxSpec } from '~/composables/useContextMenu'
 
 useHead({ title: 'Asistente IA · NUMIQ' })
@@ -27,7 +28,7 @@ const router = useRouter()
 const toast = useToast()
 const { confirm } = useConfirm()
 const { me, readOnly } = useMe()
-const { data: ai } = await useFetch<{ configured: boolean }>('/api/ai/status', { default: () => ({ configured: true }) })
+const { data: ai, refresh: refreshAi } = await useFetch<AiModeStatus & { configured: boolean }>('/api/ai/status', { default: () => ({ configured: true }) })
 const { data: conversations, refresh: refreshList } = await useFetch<Conversation[]>('/api/assistant/conversations', { default: () => [] })
 
 const firstName = computed(() => me.value?.user.name.split(' ')[0] ?? '')
@@ -410,12 +411,15 @@ function messageCtx(m: Message, e: MouseEvent): CtxSpec | null {
     <section class="chat">
       <header class="chat-head">
         <span class="bot" aria-hidden="true"><Icon name="ph:sparkle-fill" /></span>
-        <div class="grow min0">
+        <div class="grow min0 names">
           <h1 class="title"><span class="ai-text">Asistente NUMIQ</span></h1>
           <p class="sub">Tu asesor financiero, con tus cifras reales</p>
         </div>
-        <UiButton class="hist-btn" variant="ghost" size="sm" icon="ph:clock-counter-clockwise" compact @click="historyOpen = true">Historial</UiButton>
-        <UiButton v-if="messages.length" variant="ghost" size="sm" icon="ph:plus" compact @click="open(null)">Nueva</UiButton>
+        <AssistantModePicker :status="ai" class="mode-pick" @changed="refreshAi" />
+        <div class="head-act" :class="{ solo: !messages.length }">
+          <UiButton class="hist-btn" variant="ghost" size="sm" icon="ph:clock-counter-clockwise" compact @click="historyOpen = true">Historial</UiButton>
+          <UiButton v-if="messages.length" variant="ghost" size="sm" icon="ph:plus" compact @click="open(null)">Nueva</UiButton>
+        </div>
       </header>
 
       <div ref="scroller" class="messages" role="log" aria-live="polite" aria-label="Conversación" @scroll.passive="onScroll">
@@ -643,6 +647,17 @@ function messageCtx(m: Message, e: MouseEvent): CtxSpec | null {
 .sub {
   font-size: var(--text-sm);
   color: var(--text-3);
+}
+
+.head-act {
+  display: flex;
+  flex: none;
+  gap: var(--s-2);
+}
+
+/* Sin conversación y con el historial a la vista no hay botones */
+.head-act.solo {
+  display: none;
 }
 
 .hist-btn {
@@ -1088,6 +1103,10 @@ textarea {
   .hist-btn {
     display: inline-flex;
   }
+
+  .head-act.solo {
+    display: flex;
+  }
 }
 
 @media (max-width: 1023px) {
@@ -1167,8 +1186,30 @@ textarea {
     font-size: var(--text-xl);
   }
 
+  /* El modo, bajo el título: así se lee entero */
   .chat-head {
+    display: grid;
+    grid-template: 'bot names act' auto 'bot mode act' auto / auto minmax(0, 1fr) auto;
+    gap: 2px var(--s-3);
     padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4);
+  }
+
+  .bot {
+    grid-area: bot;
+  }
+
+  .names {
+    grid-area: names;
+  }
+
+  .mode-pick {
+    grid-area: mode;
+    justify-self: start;
+    margin-left: -3px;
+  }
+
+  .head-act {
+    grid-area: act;
   }
 
   .sub {
