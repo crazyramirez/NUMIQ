@@ -19,6 +19,10 @@ export interface ChangeEntry {
 }
 
 export const CHANGELOG: readonly ChangeEntry[] = Object.freeze([
+  // ─── 30 de diciembre de 2026 ───
+  { at: '2026-12-30T14:00', kind: 'new', area: 'Inteligencia artificial', icon: 'ph:scales', title: 'Elige cuánto gasta la IA', body: 'En Ajustes → Inteligencia artificial hay cuatro modos: Ahorro, Equilibrado (el recomendado, que ya tienes puesto), Preciso y Máximo. Cada uno dice qué modelos usa y cuánto te costaría al mes con tu uso real. Lo elige quien pone la clave de OpenAI y vale también para su equipo.', to: '/ajustes?s=ia' },
+  { at: '2026-12-30T13:59', kind: 'improved', area: 'Inteligencia artificial', icon: 'ph:piggy-bank', title: 'La IA cuesta mucho menos', body: 'NUMIQ usa los modelos GPT-6 de OpenAI y envía menos texto en cada pregunta, sin perder el hilo de la conversación ni tus datos. En nuestras pruebas, cada respuesta del asistente cuesta entre 5 y 10 veces menos que antes y leer una factura unas 10 veces menos, con los mismos aciertos.', to: '/asistente' },
+  { at: '2026-12-30T13:58', kind: 'improved', area: 'Asistente', icon: 'ph:shield-check', title: 'El asistente no borra todo sin preguntar', body: 'Si pides «borra las facturas» sin decir cuáles, te pregunta si son todas antes de preparar nada. Y cada cifra que escribe tiene que salir de tus datos.', to: '/asistente' },
   // ─── 29 de diciembre de 2026 ───
   { at: '2026-12-29T23:00', kind: 'fixed', area: 'General', icon: 'ph:arrow-clockwise', title: '«Actualizar» ya no vuelve a aparecer', body: 'El aviso «Nueva versión» podía salir una y otra vez aunque pulsaras el botón, y la app se recargaba entera al cambiar de pantalla. Ahora solo sale cuando de verdad hay una versión distinta y, si la recarga no la trae, no insiste.' },
   // ─── 23 de diciembre de 2026 ───

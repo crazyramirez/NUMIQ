@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `openai_mode` varchar(20);

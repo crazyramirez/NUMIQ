@@ -252,19 +252,20 @@ export interface Extraction {
  * y se queda con la mejor lectura.
  */
 export async function extractDocuments(parts: AiPart[], ctx: ExtractContext): Promise<Extraction> {
-  const s = aiSettings()
-  const request = (model: string, effort: AiEffort) => aiJson<{ documents: ExtractedDocument[] }>({
+  const m = await aiModels()
+  const request = (model: string, effort: AiEffort, task: string) => aiJson<{ documents: ExtractedDocument[] }>({
     name: 'documentos',
+    task,
     schema: extractionSchema(),
     system: SYSTEM,
     parts: [{ type: 'input_text', text: contextText(ctx) }, ...parts],
     model,
     effort,
   })
-  const first = await request(s.model, 'low')
+  const first = await request(m.docs, 'low', 'documentos')
   let best = first
-  if (needsSecondLook(first.data.documents) && s.proModel !== s.model) {
-    const second = await request(s.proModel, 'medium').catch(() => null)
+  if (needsSecondLook(first.data.documents) && m.review !== m.docs) {
+    const second = await request(m.review, 'medium', 'documentos_revision').catch(() => null)
     if (second && readingScore(second.data.documents) > readingScore(first.data.documents)) best = second
     if (second) {
       best = { ...best, ms: first.ms + second.ms, tokens: { input: first.tokens.input + second.tokens.input, output: first.tokens.output + second.tokens.output } }

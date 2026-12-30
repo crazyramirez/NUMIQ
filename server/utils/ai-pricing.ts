@@ -1,12 +1,23 @@
 /**
- * Tarifas oficiales de OpenAI (USD por millón de tokens, nivel Standard), revisadas el 25/10/2026 en
+ * Tarifas oficiales de OpenAI (USD por millón de tokens, nivel Standard), revisadas el 30/12/2026 en
  * developers.openai.com/api/docs/pricing. Si OpenAI cambia un precio o se usa otro modelo, se puede
- * ajustar sin desplegar con NUXT_OPENAI_PRICES='{"gpt-5.5":[5,0.5,30]}' (entrada, entrada en caché, salida).
+ * ajustar sin desplegar con NUXT_OPENAI_PRICES='{"gpt-6.1-terra":[1,0.05,5]}' (entrada, entrada en caché, salida).
  */
 
 type Price = { input: number, cached: number, output: number, long?: true }
 
 const PRICES: Record<string, Price> = {
+  'gpt-6.3-astra': { input: 8, cached: 0.4, output: 40, long: true },
+  'gpt-6.2-astra': { input: 8, cached: 0.4, output: 40, long: true },
+  'gpt-6.2-sol': { input: 2, cached: 0.1, output: 10, long: true },
+  'gpt-6.1-sol': { input: 2, cached: 0.1, output: 10, long: true },
+  'gpt-6.1-terra': { input: 1, cached: 0.05, output: 5, long: true },
+  'gpt-6-astra': { input: 10, cached: 1, output: 50, long: true },
+  'gpt-6-sol': { input: 2, cached: 0.2, output: 10, long: true },
+  'gpt-6-luna': { input: 0.1, cached: 0.01, output: 0.5, long: true },
+  'gpt-5.6-sol': { input: 5, cached: 0.5, output: 30, long: true },
+  'gpt-5.6-terra': { input: 2, cached: 0.2, output: 12, long: true },
+  'gpt-5.6-luna': { input: 0.2, cached: 0.02, output: 1.2, long: true },
   'gpt-5.5-pro': { input: 30, cached: 30, output: 180, long: true },
   'gpt-5.5': { input: 5, cached: 0.5, output: 30, long: true },
   'gpt-5.4-pro': { input: 30, cached: 30, output: 180, long: true },
@@ -34,13 +45,13 @@ const AUDIO_PRICES: Record<string, number> = {
 
 export const audioCostUsd = (model: string, seconds: number) => (AUDIO_PRICES[model] ?? 0) * seconds / 60
 
-/** Más de 272K tokens de entrada: entrada ×2 y salida ×1,5 (gpt-5.4 y gpt-5.5) */
+/** Más de 272K tokens de entrada: entrada ×2 y salida ×1,5 (de gpt-5.4 en adelante, salvo mini y nano) */
 const LONG_CONTEXT = 272_000
 
 /** Prioridad («Fast»): gpt-5.5 ×2,5; el resto de modelos ×2. Flex y Batch: la mitad */
 function tierFactor(model: string, tier: string | null | undefined) {
   if (tier === 'flex' || tier === 'batch') return 0.5
-  if (tier === 'priority') return model.startsWith('gpt-5.5') ? 2.5 : 2
+  if (tier === 'priority' || tier === 'fast') return model.startsWith('gpt-5.5') ? 2.5 : 2
   return 1
 }
 
@@ -79,12 +90,12 @@ export interface AiTokens {
 /**
  * Coste en dólares de una petición. `input` incluye los tokens leídos de la caché (se cobran a la tarifa
  * reducida) y `output` los de razonamiento. Las escrituras en caché (solo gpt-5.6 en adelante) se cobran
- * a 1,25 × la entrada.
+ * a 1,25 × la entrada. `calls`: peticiones que suman esos tokens (el recargo por contexto largo es de cada una).
  */
-export function aiCostUsd(model: string, t: AiTokens, tier?: string | null) {
+export function aiCostUsd(model: string, t: AiTokens, tier?: string | null, calls = 1) {
   const p = priceFor(model)
   if (!p) return 0
-  const long = p.long && t.input > LONG_CONTEXT
+  const long = p.long && t.input / calls > LONG_CONTEXT
   const inF = long ? 2 : 1
   const outF = long ? 1.5 : 1
   const cached = Math.min(t.cached ?? 0, t.input)

@@ -18,6 +18,7 @@ export type AiCategory = keyof typeof AI_CATEGORIES
 /** Tarea concreta dentro de la categoría (el nombre del esquema de la respuesta) */
 export const AI_TASKS: Record<string, string> = {
   documentos: 'Lectura de facturas y tickets',
+  documentos_revision: 'Segunda lectura de facturas',
   hojas: 'Análisis de hojas de cálculo',
   asistente: 'Respuestas del asistente',
   voz: 'Voz a texto',

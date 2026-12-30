@@ -1,3 +1,6 @@
+import type { AiMode } from '../../shared/utils/ai-models'
+import { AI_MODE_INFO, DEFAULT_AI_MODE } from '../../shared/utils/ai-models'
+
 /**
  * IA con OpenAI (Responses API), con la clave de cada usuario (ai-key.ts). La clave nunca sale del servidor
  * ni se registra. Salida en JSON con esquema estricto: el modelo no puede devolver campos inventados ni texto suelto.
@@ -5,14 +8,26 @@
 
 const ENDPOINT = 'https://api.openai.com/v1/responses'
 
-export function aiSettings() {
+/** Documentos que se leen a la vez en una importación */
+export const aiConcurrency = () => Math.min(Math.max(Number(useRuntimeConfig().openaiConcurrency) || 4, 1), 12)
+
+export interface AiModels { chat: string, docs: string, review: string }
+
+/** Modelos de un modo; los que fije el servidor (NUXT_OPENAI_…) mandan sobre la elección */
+export function aiModelsFor(mode: AiMode): AiModels {
   const c = useRuntimeConfig()
-  return {
-    model: String(c.openaiModel || 'gpt-5.4-mini'),
-    proModel: String(c.openaiProModel || 'gpt-5.5'),
-    concurrency: Math.min(Math.max(Number(c.openaiConcurrency) || 4, 1), 12),
-  }
+  const m = AI_MODE_INFO[mode]
+  return { chat: String(c.openaiChatModel || m.chat), docs: String(c.openaiModel || m.docs), review: String(c.openaiProModel || m.review) }
 }
+
+/** ¿El servidor fija todos los modelos? Entonces elegir un modo no cambiaría nada */
+export function aiModelsFixed() {
+  const c = useRuntimeConfig()
+  return !!(c.openaiChatModel && c.openaiModel && c.openaiProModel)
+}
+
+/** Modelos de la petición en curso: los del modo que eligió quien paga la clave */
+export const aiModels = async () => aiModelsFor((await currentAiKey())?.mode ?? DEFAULT_AI_MODE)
 
 /** ¿Tiene clave de OpenAI quien hace la petición (suya o del titular de la empresa)? */
 export const aiEnabled = async () => !!(await currentAiKey())
@@ -36,11 +51,12 @@ export type AiPart =
   | { type: 'input_image', image_url: string, detail: 'low' | 'high' | 'auto' }
   | { type: 'input_file', filename: string, file_data: string }
 
-export type AiEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high'
 
 export interface AiJsonRequest {
   /** Nombre del esquema (a-z, guiones bajos) */
   name: string
+  /** Tarea con la que se anota el coste, si no es la del esquema */
+  task?: string
   schema: Record<string, unknown>
   system: string
   parts: AiPart[]
@@ -64,20 +80,12 @@ export class AiError extends Error {
 }
 
 /** Modelos de razonamiento (gpt-5, gpt-6, o3…): admiten esfuerzo; el resto no */
-function reasoningFor(model: string, effort?: AiEffort) {
-  if (!/^(gpt-5|gpt-6|o\d)/.test(model)) return undefined
-  // La primera generación de gpt-5 no conoce "none"
-  const legacy = /^gpt-5(-|$)/.test(model)
-  const e = effort ?? 'low'
-  return { effort: legacy && e === 'none' ? 'minimal' : e }
-}
-
 export function friendlyError(status: number, body: { error?: { message?: string, code?: string, type?: string } } | null) {
   const code = body?.error?.code ?? body?.error?.type
   if (status === 401) return new AiError('La clave de OpenAI no es válida o ha caducado: revísala en Ajustes → Inteligencia artificial', 503)
   if (code === 'insufficient_quota') return new AiError('La cuenta de OpenAI no tiene saldo disponible', 503)
   if (status === 429) return new AiError('La IA está saturada en este momento: inténtalo en unos segundos', 429)
-  if (status === 404 || code === 'model_not_found') return new AiError('El modelo de IA configurado no está disponible para esta clave', 503)
+  if (status === 404 || code === 'model_not_found') return new AiError('Tu clave de OpenAI no tiene acceso a este modelo: actívalo en tu proyecto de OpenAI o elige otro modo en Ajustes → Inteligencia artificial', 503)
   if (status === 400) return new AiError(`La IA no pudo leer el documento: ${body?.error?.message ?? 'petición no válida'}`, 422)
   return new AiError('El servicio de IA no responde: inténtalo de nuevo', 502)
 }
@@ -86,15 +94,14 @@ const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
 
 /** Llama a la IA y devuelve el JSON validado por el esquema. Reintenta saturación y errores temporales. */
 export async function aiJson<T>(req: AiJsonRequest): Promise<AiJsonResult<T>> {
-  const s = aiSettings()
   const apiKey = (await currentAiKey())?.key
   if (!apiKey) throw new AiError(MISSING_AI_KEY, 503)
-  const model = req.model ?? s.model
+  const model = req.model ?? (await aiModels()).docs
   const body = JSON.stringify({
     model,
     reasoning: reasoningFor(model, req.effort),
     input: [
-      { role: 'developer', content: req.system },
+      { role: 'developer', content: cacheableText(model, req.system) },
       { role: 'user', content: req.parts },
     ],
     text: { format: { type: 'json_schema', name: req.name, strict: true, schema: req.schema } },
@@ -103,6 +110,7 @@ export async function aiJson<T>(req: AiJsonRequest): Promise<AiJsonResult<T>> {
     // Mismas instrucciones y esquema en cada tarea: la misma clave lleva las peticiones a la misma caché
     // de OpenAI y la parte repetida se cobra al 10 %
     prompt_cache_key: `numiq-${req.name}`,
+    ...(paysCacheWrites(model) ? { prompt_cache_options: { mode: 'explicit', ttl: '30m' } } : {}),
   })
 
   const t0 = Date.now()
@@ -147,7 +155,7 @@ export async function aiJson<T>(req: AiJsonRequest): Promise<AiJsonResult<T>> {
     const content = json?.output?.find(o => o.type === 'message')?.content ?? []
     const text = content.find(c => c.type === 'output_text')?.text
     // Se cobra aunque la respuesta no sirva (rechazo, incompleta o JSON roto): también cuenta
-    recordAiUsage({ task: req.name, model: json?.model || model, usage: json?.usage, tier: json?.service_tier, ms: Date.now() - t0, ok: !!text && json?.status !== 'incomplete' })
+    recordAiUsage({ task: req.task ?? req.name, model: json?.model || model, usage: json?.usage, tier: json?.service_tier, ms: Date.now() - t0, ok: !!text && json?.status !== 'incomplete' })
     const refusal = content.find(c => c.type === 'refusal')?.refusal
     if (refusal) throw new AiError('La IA no ha querido procesar este documento', 422)
     if (json?.status === 'incomplete') throw new AiError(json.incomplete_details?.reason === 'max_output_tokens' ? 'El documento es demasiado largo para leerlo de una vez' : 'La lectura con IA quedó incompleta', 422)

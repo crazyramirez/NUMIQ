@@ -130,9 +130,9 @@ export default defineEventHandler(async (event): Promise<AiUsageReport> => {
   const daysInMonth = Number(lastOfMonth(today.slice(0, 7)).slice(8, 10)) - startDay + 1
 
   // Coste por documento (sin contar la segunda lectura como otro documento) y por respuesta del asistente
-  const pro = aiSettings().proModel
-  const docRows = rows.filter(r => r.task === 'documentos')
-  const docs = docRows.filter(r => !r.model.startsWith(pro) || pro === aiSettings().model).reduce((s, r) => s + r.t.calls, 0)
+  const docRows = rows.filter(r => r.task.startsWith('documentos'))
+  // Antes de tener tarea propia, la segunda lectura se distinguía por su modelo (gpt-5.5)
+  const docs = docRows.filter(r => r.task === 'documentos' && !r.model.startsWith('gpt-5.5')).reduce((s, r) => s + r.t.calls, 0)
   const docCost = docRows.reduce((s, r) => add(s, r.t), emptyTotals())
   const m = tables.aiMessages
   const c = tables.aiConversations
@@ -189,7 +189,7 @@ export default defineEventHandler(async (event): Promise<AiUsageReport> => {
     },
     exactSince: exact?.at ? new Date(exact.at).toISOString() : null,
     // Tarifas de los modelos configurados y de los que aparecen en el periodo
-    prices: [...new Set([aiSettings().model, aiSettings().proModel, String(useRuntimeConfig().openaiChatModel || 'gpt-5.5'), ...rows.map(r => r.model)])]
+    prices: [...new Set([...Object.values(await aiModels()), ...rows.map(r => r.model)])]
       .map(model => ({ model, ...priceFor(model) }))
       .filter((x): x is { model: string, input: number, cached: number, output: number } => x.input != null)
       .map(({ model, input, cached, output }) => ({ model, input, cached, output })),

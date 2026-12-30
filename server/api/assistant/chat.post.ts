@@ -59,8 +59,8 @@ export default defineEventHandler(async (event) => {
   }
   const history = decision
     ? []
-    : (await db.select({ id: m.id, role: m.role, content: m.content }).from(m)
-        .where(eq(m.conversationId, id)).orderBy(asc(m.id))).slice(-20)
+    : historyWindow(await db.select({ id: m.id, role: m.role, content: m.content }).from(m)
+        .where(eq(m.conversationId, id)).orderBy(asc(m.id)))
         .map(h => ({ role: h.role, content: notes.has(h.id) ? `${h.content}\n\n${notes.get(h.id)!.join('\n')}` : h.content }))
 
   // Si el usuario cierra la página, se corta la petición a la IA

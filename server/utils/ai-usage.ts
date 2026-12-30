@@ -49,7 +49,7 @@ export function aiCategoryFor(task: string, path: string): AiCategory {
   if (path.startsWith('/api/bank')) return 'banco'
   if (path.startsWith('/api/contacts')) return 'contactos'
   if (path.startsWith('/api/assistant')) return 'asistente'
-  return task === 'documentos' || task === 'hojas' ? 'importacion' : 'otros'
+  return task.startsWith('documentos') || task === 'hojas' ? 'importacion' : 'otros'
 }
 
 /** Uso que devuelve la Responses API */
@@ -118,11 +118,11 @@ export function recordAiUsage(entry: { task: string, model: string, usage: OpenA
  * Petición cortada a medias (el usuario cerró el chat o cambió de app): OpenAI cobra lo que ya había
  * procesado pero no llega a devolver el uso. Quien llama estima los tokens.
  */
-export function recordCutAiUsage(entry: { task: string, model: string, input: number, cached: number, output: number, ms: number }) {
+export function recordCutAiUsage(entry: { task: string, model: string, input: number, cached: number, cacheWrite?: number, output: number, ms: number }) {
   recordAiUsage({
     task: entry.task,
     model: entry.model,
-    usage: { input_tokens: entry.input, input_tokens_details: { cached_tokens: entry.cached }, output_tokens: entry.output },
+    usage: { input_tokens: entry.input, input_tokens_details: { cached_tokens: entry.cached, cache_write_tokens: entry.cacheWrite }, output_tokens: entry.output },
     ms: entry.ms,
     ok: false,
     estimated: true,
@@ -157,7 +157,8 @@ export async function backfillAiUsage() {
   if (done) return 0
   const [first] = await db.select({ at: sql<Date | null>`MIN(${u.createdAt})`.mapWith(u.createdAt) }).from(u)
   const cutoff = first?.at ? new Date(first.at) : new Date()
-  const s = aiSettings()
+  // Los modelos que se usaban antes del registro
+  const s = { model: 'gpt-5.4-mini', proModel: 'gpt-5.5' }
   const rows: UsageInsert[] = []
 
   // Documentos
@@ -209,7 +210,7 @@ export async function backfillAiUsage() {
   if (msgs.some(x => x.role === 'assistant')) {
     const companyIds = [...new Set(msgs.map(x => x.companyId))]
     const companies = await db.select().from(tables.companies).where(inArray(tables.companies.id, companyIds))
-    const prefix = new Map(companies.map(co => [co.id, toks(JSON.stringify(assistantToolDefs()).length + assistantSystemPrompt(co, 'Usuario').length)]))
+    const prefix = new Map(companies.map(co => [co.id, toks(JSON.stringify(assistantToolDefs()).length + ASSISTANT_INSTRUCTIONS.length + assistantContext(co, 'Usuario').length)]))
     let history = 0
     let conv = -1
     let lastAt = 0

@@ -453,7 +453,7 @@ async function processBatch(companyId: number, batchId: number) {
   const [counted] = await db.select({ done: sql<number>`count(*)` }).from(tables.files)
     .where(and(eq(tables.files.batchId, batchId), inArray(tables.files.aiStatus, ['done', 'failed'])))
   await db.update(tables.importBatches).set({ processedFiles: Number(counted?.done ?? 0) }).where(eq(tables.importBatches.id, batchId))
-  await runLimited(files.map(f => () => processFile(k, companyId, batchId, f)), aiSettings().concurrency)
+  await runLimited(files.map(f => () => processFile(k, companyId, batchId, f)), aiConcurrency())
   await linkRelatedDocuments(batchId)
   await db.update(tables.importBatches).set({ status: 'review' }).where(eq(tables.importBatches.id, batchId))
   if (batch.source !== 'scan' && batch.createdBy) {

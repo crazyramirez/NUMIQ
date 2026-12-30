@@ -253,6 +253,13 @@
       "when": 1798055025759,
       "tag": "0035_sessions_and_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "5",
+      "when": 1798627417572,
+      "tag": "0036_openai_mode",
+      "breakpoints": true
     }
   ]
 }

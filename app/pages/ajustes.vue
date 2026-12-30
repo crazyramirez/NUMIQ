@@ -575,6 +575,7 @@ function onDesignSaved(accent: string) {
               </div>
               <SettingsAiKeyPanel v-if="ai" :status="ai" @changed="refreshAi" />
             </UiCard>
+            <SettingsAiModePanel v-if="section === 'ia' && ai?.configured" :status="ai" class="rise" style="--i: 3" @changed="refreshAi" />
             <SettingsAiCostPanel v-if="section === 'ia' && canManage" class="rise" style="--i: 3" />
             <!-- El gestor solo consulta: escanear e importar no son para él -->
             <div class="features rise" :class="{ one: readOnly }" style="--i: 4">

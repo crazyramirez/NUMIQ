@@ -525,7 +525,7 @@ async function extractContacts(chunks: Array<{ label: string | null, parts: AiPa
       role: role === 'unknown' ? null : role,
       fromSheet: false,
     }))
-  }), aiSettings().concurrency)
+  }), aiConcurrency())
   const all = results.flat()
   if (!all.length) throw new AiError('No se ha encontrado ningún cliente o proveedor en el documento', 422)
   return all
@@ -622,7 +622,7 @@ export async function refineContactsWithAi(rows: RefineInput[], progress: (done:
     progress(++done, chunks.length)
     const ids = new Set(chunk.map(r => r.i))
     return (res?.data.rows ?? []).filter(f => ids.has(f.i))
-  }), aiSettings().concurrency)
+  }), aiConcurrency())
   return results.flat()
 }
 

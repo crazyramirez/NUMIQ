@@ -99,14 +99,14 @@ export default defineNuxtConfig({
     autoMigrate: true,
     uploadsDir: './storage/uploads',
     // IA (OpenAI): cada usuario pega su clave en Ajustes → Inteligencia artificial (se guarda cifrada)
-    // Lectura de documentos (rápido y preciso) y segunda lectura si los importes no cuadran
-    openaiModel: 'gpt-5.4-mini',
-    openaiProModel: 'gpt-5.5',
+    // Los modelos salen del modo que elige quien paga la clave (shared/utils/ai-models.ts). Aquí solo para fijarlos
+    // en toda la instalación: lectura de documentos, segunda lectura si los importes no cuadran y asistente
+    openaiModel: '',
+    openaiProModel: '',
+    openaiChatModel: '',
     // Documentos leídos a la vez en una importación por lotes
     openaiConcurrency: 4,
-    // Asistente conversacional (con herramientas sobre los datos de la empresa)
-    openaiChatModel: 'gpt-5.5',
-    // Tarifas propias en USD por millón de tokens si OpenAI cambia un precio: {"gpt-5.5":[5,0.5,30]}
+    // Tarifas propias en USD por millón de tokens si OpenAI cambia un precio: {"gpt-6.1-terra":[1,0.05,5]}
     openaiPrices: '',
     // Clave para custodiar cifrados los certificados digitales y las claves de OpenAI (si falta, se deriva de la de sesión)
     certSecret: '',

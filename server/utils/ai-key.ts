@@ -1,4 +1,6 @@
 import { and, desc, eq, isNotNull, ne, or } from 'drizzle-orm'
+import type { AiMode } from '../../shared/utils/ai-models'
+import { DEFAULT_AI_MODE, isAiMode } from '../../shared/utils/ai-models'
 
 /**
  * Clave de OpenAI de cada usuario: la pega en Ajustes → Inteligencia artificial y se guarda cifrada con
@@ -15,7 +17,11 @@ export interface AiKey {
   /** Quien paga en OpenAI: el propio usuario o el titular */
   userId: number
   hint: string | null
+  /** Modo de IA elegido por quien paga */
+  mode: AiMode
 }
+
+const modeOf = (v: string | null | undefined): AiMode => (isAiMode(v) ? v : DEFAULT_AI_MODE)
 
 export const MISSING_AI_KEY = 'Añade tu clave de OpenAI en Ajustes → Inteligencia artificial para usar la IA'
 
@@ -50,7 +56,7 @@ async function companyAiKey(companyId: number, userId: number): Promise<AiKey | 
   const [invite] = await db.select({ by: i.invitedBy }).from(i)
     .where(and(eq(i.companyId, companyId), eq(i.acceptedBy, userId)))
     .orderBy(desc(i.id)).limit(1)
-  const lenders = await db.select({ id: tables.users.id, name: tables.users.name, key: tables.users.openaiKey, hint: tables.users.openaiKeyHint, role: m.role })
+  const lenders = await db.select({ id: tables.users.id, name: tables.users.name, key: tables.users.openaiKey, hint: tables.users.openaiKeyHint, mode: tables.users.openaiMode, role: m.role })
     .from(m)
     .innerJoin(tables.users, eq(tables.users.id, m.userId))
     .where(and(
@@ -62,7 +68,7 @@ async function companyAiKey(companyId: number, userId: number): Promise<AiKey | 
   // Primero el titular
   for (const l of lenders.sort((a, b) => Number(a.role !== 'owner') - Number(b.role !== 'owner'))) {
     const key = openAiKey(l.key)
-    if (key) return { key, source: 'owner', ownerName: l.name, userId: l.id, hint: l.hint }
+    if (key) return { key, source: 'owner', ownerName: l.name, userId: l.id, hint: l.hint, mode: modeOf(l.mode) }
   }
   return null
 }
@@ -73,9 +79,9 @@ async function companyAiKey(companyId: number, userId: number): Promise<AiKey | 
  */
 export async function findAiKey(userId: number, companyId: number | null): Promise<AiKey | null> {
   const db = useDb()
-  const [own] = await db.select({ key: tables.users.openaiKey, hint: tables.users.openaiKeyHint }).from(tables.users).where(eq(tables.users.id, userId))
+  const [own] = await db.select({ key: tables.users.openaiKey, hint: tables.users.openaiKeyHint, mode: tables.users.openaiMode }).from(tables.users).where(eq(tables.users.id, userId))
   const key = openAiKey(own?.key)
-  const mine: AiKey | null = key ? { key, source: 'own', ownerName: null, userId, hint: own!.hint } : null
+  const mine: AiKey | null = key ? { key, source: 'own', ownerName: null, userId, hint: own!.hint, mode: modeOf(own!.mode) } : null
   if (!companyId) return mine
   const [member] = await db.select({ role: tables.companyMembers.role }).from(tables.companyMembers)
     .where(and(eq(tables.companyMembers.companyId, companyId), eq(tables.companyMembers.userId, userId)))
@@ -98,6 +104,18 @@ export function currentAiKey(): Promise<AiKey | null> {
   const scope = event.context.aiScope as { companyId: number, userId: number } | undefined
   if (!scope) return Promise.resolve(null)
   return (event.context.aiKey ??= findAiKey(scope.userId, scope.companyId))
+}
+
+/**
+ * ¿Puede usar la clave estos modelos? Un proyecto de OpenAI puede tener algunos cerrados. Devuelve los que no;
+ * si no se puede saber (clave restringida o sin conexión), ninguno.
+ */
+export async function missingAiModels(key: string, models: string[]) {
+  const checks = await Promise.all([...new Set(models)].map(async (model) => {
+    const res = await fetch(`https://api.openai.com/v1/models/${encodeURIComponent(model)}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+    return res?.status === 404 ? model : null
+  }))
+  return checks.filter((m): m is string => !!m)
 }
 
 /**

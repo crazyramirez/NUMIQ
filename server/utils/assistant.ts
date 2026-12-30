@@ -23,21 +23,90 @@ const clear = (fields: string[]) => ({ type: ['array', 'null'], items: { type: '
 /** Tipo de gasto con las palabras del filtro (filtro.tipo) */
 const EXPENSE_KIND_ES: Readonly<Record<string, string>> = Object.freeze({ invoice: 'factura', ticket: 'ticket', payroll: 'nomina', social_security: 'seguridad_social', tax: 'impuesto', other: 'otro' })
 
-/** Qué registros: el mismo filtro para todas las entidades (cada una usa los campos que le aplican) */
-const FILTER = obj({
-  ids: { type: ['array', 'null'], items: { type: 'integer' }, description: 'Ids exactos (los que devuelve listar)' },
-  todos: { type: 'boolean', description: 'true SOLO si el usuario pide expresamente todos los registros, sin más filtro' },
-  nombres: { type: ['array', 'null'], items: { type: 'string' }, description: 'Facturas/presupuestos: clientes. Gastos: proveedores, perceptores o comercios. Movimientos: textos del concepto u ordenante. Contactos: nombres o NIF. Productos: nombres. Recurrentes: su nombre o el cliente/proveedor. Varios = cualquiera de ellos ("Paloma y Andrés" → ["Paloma", "Andrés"])' },
-  texto: str('Texto dentro del concepto, la descripción o las notas'),
-  estado: { type: ['string', 'null'], enum: ['borrador', 'emitida', 'pendiente', 'enviado', 'cobrada', 'vencida', 'anulada', 'aceptado', 'rechazado', 'facturado', 'pagada', 'por_aprobar', 'por_revisar', 'conciliado', 'ignorado', 'activo', 'pausado', null], description: 'Facturas: borrador, emitida, pendiente (de cobro), cobrada, vencida, anulada. Presupuestos: pendiente, enviado, aceptado, rechazado, facturado. Gastos: pendiente o pagada (de pago), por_aprobar o rechazado (aprobación del equipo), por_revisar. Movimientos: pendiente (por revisar), conciliado o ignorado. Recurrentes: activo o pausado' },
-  tipo: { type: ['string', 'null'], enum: ['rectificativa', 'factura', 'ticket', 'nomina', 'seguridad_social', 'impuesto', 'otro', 'cargo', 'abono', 'cliente', 'proveedor', 'servicio', 'producto', null], description: 'Facturas: rectificativa. Gastos: factura, ticket, nomina, seguridad_social, impuesto, otro. Movimientos: cargo o abono. Contactos: cliente o proveedor. Productos: servicio o producto' },
-  categoria: str('Categoría de gasto (gastos) o de catálogo (productos); "ninguna" = sin categoría'),
-  desde: str('Fecha inicial AAAA-MM-DD (emisión o movimiento)'),
-  hasta: str('Fecha final AAAA-MM-DD'),
-  importe_min: num('Importe mínimo (total con impuestos; en movimientos, en valor absoluto)'),
-  importe_max: num('Importe máximo'),
-  numeros: { type: ['array', 'null'], items: { type: 'string' }, description: 'Números exactos de factura o gasto' },
-})
+/**
+ * Qué registros. «listar» lleva el filtro completo; cada operación, solo los campos y valores que le sirven: las
+ * instrucciones viajan en cada pregunta (se pagan) y con menos opciones el modelo se equivoca menos.
+ */
+const EXPENSE_KINDS = ['factura', 'ticket', 'nomina', 'seguridad_social', 'impuesto', 'otro']
+const pick = (values: string[], description?: string) => ({ type: ['string', 'null'], enum: [...values, null], ...(description ? { description } : {}) })
+const FILTER_BASE = {
+  ids: { type: ['array', 'null'], items: { type: 'integer' }, description: 'Ids que devuelve listar' },
+  todos: { type: 'boolean', description: 'true SOLO si el usuario pide expresamente todos, sin más filtro' },
+}
+const names = (description: string) => ({ type: ['array', 'null'], items: { type: 'string' }, description })
+const FILTER_TEXT = str('Texto en el concepto, la descripción o las notas')
+const FILTER_DATES = { desde: str('Fecha inicial AAAA-MM-DD'), hasta: str('Fecha final AAAA-MM-DD') }
+const FILTER_AMOUNTS = { importe_min: num(), importe_max: num() }
+const FILTER_NUMBERS = { numeros: names('Números exactos') }
+
+const FILTERS = {
+  todo: obj({
+    ...FILTER_BASE,
+    nombres: names('Facturas/presupuestos: clientes. Gastos: proveedores, perceptores o comercios. Movimientos: textos del concepto u ordenante. Contactos: nombres o NIF. Productos: nombres. Recurrentes: su nombre o el cliente/proveedor. Varios = cualquiera de ellos ("Paloma y Andrés" → ["Paloma", "Andrés"])'),
+    texto: FILTER_TEXT,
+    estado: pick(['borrador', 'emitida', 'pendiente', 'enviado', 'cobrada', 'vencida', 'anulada', 'aceptado', 'rechazado', 'facturado', 'pagada', 'por_aprobar', 'por_revisar', 'conciliado', 'ignorado', 'activo', 'pausado'], 'Facturas: borrador, emitida, pendiente (de cobro), cobrada, vencida, anulada. Presupuestos: pendiente, enviado, aceptado, rechazado, facturado. Gastos: pendiente o pagada (de pago), por_aprobar o rechazado (aprobación del equipo), por_revisar. Movimientos: pendiente (por revisar), conciliado o ignorado. Recurrentes: activo o pausado'),
+    tipo: pick(['rectificativa', ...EXPENSE_KINDS, 'cargo', 'abono', 'cliente', 'proveedor', 'servicio', 'producto'], 'Facturas: rectificativa. Gastos: factura, ticket, nomina, seguridad_social, impuesto, otro. Movimientos: cargo o abono. Contactos: cliente o proveedor. Productos: servicio o producto'),
+    categoria: str('Categoría de gasto (gastos) o de catálogo (productos); "ninguna" = sin categoría'),
+    ...FILTER_DATES,
+    importe_min: num('Importe mínimo (total con impuestos; en movimientos, en valor absoluto)'),
+    importe_max: num('Importe máximo'),
+    ...FILTER_NUMBERS,
+  }),
+  ventas: obj({
+    ...FILTER_BASE,
+    nombres: names('Clientes; varios = cualquiera'),
+    texto: FILTER_TEXT,
+    estado: pick(['borrador', 'emitida', 'pendiente', 'enviado', 'cobrada', 'vencida', 'anulada', 'aceptado', 'rechazado', 'facturado'], 'Facturas: borrador, emitida, pendiente (de cobro), cobrada, vencida, anulada. Presupuestos: pendiente, enviado, aceptado, rechazado, facturado'),
+    tipo: pick(['rectificativa']),
+    ...FILTER_DATES,
+    ...FILTER_AMOUNTS,
+    ...FILTER_NUMBERS,
+  }),
+  gastos: obj({
+    ...FILTER_BASE,
+    nombres: names('Proveedores, perceptores o comercios; varios = cualquiera'),
+    texto: FILTER_TEXT,
+    estado: pick(['pendiente', 'pagada', 'por_aprobar', 'rechazado', 'por_revisar'], 'pendiente o pagada (de pago), por_aprobar o rechazado (aprobación del equipo), por_revisar'),
+    tipo: pick(EXPENSE_KINDS),
+    categoria: str('"ninguna" = sin categoría'),
+    ...FILTER_DATES,
+    ...FILTER_AMOUNTS,
+    ...FILTER_NUMBERS,
+  }),
+  movimientos: obj({
+    ...FILTER_BASE,
+    nombres: names('Textos del concepto u ordenante; varios = cualquiera'),
+    texto: FILTER_TEXT,
+    estado: pick(['pendiente', 'conciliado', 'ignorado'], 'pendiente = por revisar'),
+    tipo: pick(['cargo', 'abono']),
+    ...FILTER_DATES,
+    importe_min: num('En valor absoluto'),
+    importe_max: num(),
+  }),
+  contactos: obj({
+    ...FILTER_BASE,
+    nombres: names('Nombres o NIF; varios = cualquiera'),
+    texto: str('Texto en email, ciudad, provincia, teléfono o notas'),
+    tipo: pick(['cliente', 'proveedor']),
+  }),
+  productos: obj({
+    ...FILTER_BASE,
+    nombres: names('Nombres o referencias; varios = cualquiera'),
+    texto: FILTER_TEXT,
+    tipo: pick(['servicio', 'producto']),
+    categoria: str('Categoría del catálogo; "ninguna" = sin categoría'),
+    ...FILTER_AMOUNTS,
+  }),
+  recurrentes: obj({
+    ...FILTER_BASE,
+    nombres: names('Su nombre o el cliente o proveedor; varios = cualquiera'),
+    texto: FILTER_TEXT,
+    estado: pick(['activo', 'pausado']),
+    tipo: pick(EXPENSE_KINDS),
+    categoria: str('Categoría de gasto; "ninguna" = sin categoría'),
+    ...FILTER_AMOUNTS,
+  }),
+}
 
 export function assistantToolDefs() {
   const fn = (name: string, description: string, properties: Record<string, unknown> = {}) => ({
@@ -88,12 +157,12 @@ export function assistantToolDefs() {
     }),
     fn('listar', 'Lista registros con un filtro preciso y devuelve cuántos hay, el importe total y sus ids (con base, IVA, retención y total de cada uno). Úsalo para responder "¿cuántas facturas tiene X?" o para comprobar el alcance antes de proponer un cambio.', {
       entidad: { type: 'string', enum: ['facturas', 'presupuestos', 'gastos', 'movimientos', 'contactos', 'productos', 'recurrentes', 'categorias'] },
-      filtro: FILTER,
+      filtro: FILTERS.todo,
     }),
     fn('operar_facturas', 'Prepara un cambio sobre facturas o presupuestos para que el usuario lo confirme. modificar: cualquier dato (cliente, importe total o base, líneas y conceptos, precios, cantidades, descuento, IVA, retención, fechas, vencimiento, forma de pago, notas, condiciones, referencia, descripción, páginas adicionales de texto). También eliminar, emitir borradores, marcar cobradas o quitar cobros (marcar_pendientes; en presupuestos, volver a pendiente), marcar enviadas, aceptar o rechazar presupuestos, convertir presupuestos en factura y devolver facturas a borrador. NO ejecuta nada: crea una propuesta con los registros exactos.', {
       documentos: { type: 'string', enum: ['facturas', 'presupuestos'] },
       accion: { type: 'string', enum: ['modificar', 'eliminar', 'emitir', 'marcar_cobradas', 'marcar_pendientes', 'marcar_enviadas', 'marcar_aceptados', 'marcar_rechazados', 'convertir_en_factura', 'pasar_a_borrador'] },
-      filtro: FILTER,
+      filtro: FILTERS.ventas,
       cambios: obj({
         cliente: str('Nuevo cliente (nombre o NIF) para reasignar los documentos'),
         base: num('Nueva base imponible del documento: los precios de las líneas se ajustan en proporción'),
@@ -136,7 +205,7 @@ export function assistantToolDefs() {
     }),
     fn('enviar_email', 'Prepara el envío por email de facturas o presupuestos con su PDF (o un recordatorio de pago) para que el usuario lo confirme. NO envía nada hasta que confirme. Los borradores solo pueden enviarse a la empresa o al propio usuario, para revisarlos (van con la marca BORRADOR); al cliente solo van documentos emitidos.', {
       documentos: { type: 'string', enum: ['facturas', 'presupuestos'] },
-      filtro: FILTER,
+      filtro: FILTERS.ventas,
       para: { type: 'array', items: { type: 'string' }, description: 'Destinatarios: "cliente" (el email de cada documento), "empresa" (el email de la empresa en Ajustes), "yo" (el email del usuario que habla contigo), "gestor" (el asesor configurado) o direcciones de email concretas. «Envíamela» = ["yo"]; «al email de la empresa» = ["empresa"]' },
       copia: { type: ['array', 'null'], items: { type: 'string' }, description: 'CC, con los mismos valores que para' },
       recordatorio: bool('true para un recordatorio de pago de facturas pendientes en vez del envío normal'),
@@ -146,7 +215,7 @@ export function assistantToolDefs() {
     }),
     fn('operar_gastos', 'Prepara un cambio sobre gastos (facturas recibidas, tickets, nóminas, Seguridad Social, impuestos, cuotas) para que el usuario lo confirme. modificar: cualquier dato (importes: base imponible, total, cuota de IVA o desglose por tipos; IVA, retención, proveedor, categoría, tipo, % deducible, fecha, vencimiento, número, descripción, notas, forma de pago, bien de inversión, inversión del sujeto pasivo, revisado). También eliminar, marcar como pagados, quitar los pagos (marcar_pendientes) y aprobar o rechazar gastos del equipo. NO ejecuta nada.', {
       accion: { type: 'string', enum: ['modificar', 'eliminar', 'marcar_pagados', 'marcar_pendientes', 'aprobar', 'rechazar'] },
-      filtro: FILTER,
+      filtro: FILTERS.gastos,
       cambios: obj({
         proveedor: str('Nuevo proveedor o perceptor (nombre o NIF); si no existe se crea'),
         categoria: str('Categoría de gasto (nombre o cuenta, p. ej. "Suministros" o "628"); "ninguna" para quitarla'),
@@ -183,7 +252,7 @@ export function assistantToolDefs() {
     }),
     fn('operar_banco', 'Prepara un cambio sobre movimientos de los extractos bancarios para que el usuario lo confirme: crear_gasto (asignar cargos a una categoría de gasto; si ya tenían gasto lo reclasifica), ignorar (revisado sin documento con un motivo: "Gasto personal", "Traspaso entre cuentas", "Pago de impuestos"…), deshacer (volver a dejarlos por revisar) o eliminar. NO ejecuta nada.', {
       accion: { type: 'string', enum: ['crear_gasto', 'ignorar', 'deshacer', 'eliminar'] },
-      filtro: FILTER,
+      filtro: FILTERS.movimientos,
       opciones: obj({
         categoria: str('crear_gasto: categoría de gasto (obligatoria)'),
         proveedor: str('crear_gasto: nombre limpio del comercio o proveedor; null = el ordenante del banco'),
@@ -196,7 +265,7 @@ export function assistantToolDefs() {
     }),
     fn('operar_contactos', 'Prepara un cambio sobre clientes o proveedores para que el usuario lo confirme: modificar cualquier dato de su ficha (nombre, NIF, email, teléfono, web, dirección, IBAN, persona de contacto, retención, días de pago, recargo, categoría de gasto por defecto, notas…) o eliminarlos. NO ejecuta nada.', {
       accion: { type: 'string', enum: ['modificar', 'eliminar'] },
-      filtro: FILTER,
+      filtro: FILTERS.contactos,
       cambios: obj({
         nombre: str(), nombre_comercial: str(), nif: str(), email: str(), telefono: str(), web: str(), direccion: str(), cp: str(), ciudad: str(), provincia: str(),
         pais: str('Código de dos letras'), iban: str(),
@@ -212,7 +281,7 @@ export function assistantToolDefs() {
     }),
     fn('operar_productos', 'Prepara un cambio sobre el catálogo de productos y servicios para que el usuario lo confirme: modificar (precio, subida en %, IVA, categoría, nombre, referencia, unidad, descripción…) o eliminar. NO ejecuta nada.', {
       accion: { type: 'string', enum: ['modificar', 'eliminar'] },
-      filtro: FILTER,
+      filtro: FILTERS.productos,
       cambios: obj({
         nombre: str(), precio: num('Precio unitario sin IVA'), subir_pct: num('Subida (o bajada, en negativo) del precio en %'),
         iva: num(), categoria: str(), tipo: { type: ['string', 'null'], enum: ['servicio', 'producto', null] }, unidad: str(), descripcion: str(),
@@ -223,7 +292,7 @@ export function assistantToolDefs() {
     fn('operar_recurrentes', 'Prepara un cambio sobre facturas o gastos recurrentes (igualas, cuotas, alquileres, nóminas, suscripciones que NUMIQ genera solo cada periodo) para que el usuario lo confirme: modificar (importe base o total, IVA, retención, próxima fecha, fecha final, frecuencia, concepto, categoría, cliente o proveedor, forma de pago, si se emite o se envía sola…), pausar, reanudar o eliminar. Solo cambia lo que se genere a partir de ahora. NO ejecuta nada.', {
       de: { type: ['string', 'null'], enum: ['facturas', 'gastos', null], description: 'Facturas o gastos recurrentes; null = ambos' },
       accion: { type: 'string', enum: ['modificar', 'pausar', 'reanudar', 'eliminar'] },
-      filtro: FILTER,
+      filtro: FILTERS.recurrentes,
       cambios: obj({
         nombre: str(),
         base: num('Base imponible de cada documento (en nóminas, el bruto)'),
@@ -714,10 +783,18 @@ interface ToolCtx {
   emit: (e: ChatEvent) => void
   /** Ya se ha leído texto de terceros en esta respuesta: las altas esperan a que el usuario las confirme */
   thirdParty?: boolean
+  /** El usuario ha dicho que sea sobre todos los registros */
+  all?: boolean
+  /** Ids de las listas enteras (sin filtro) que se han consultado en esta respuesta */
+  listed?: number[][]
 }
 
 async function runTool(company: Company, actor: Actor, name: string, args: Record<string, unknown>, ctx: ToolCtx) {
   if (WRITE_TOOLS.has(name) && actor.role === 'advisor') return { error: 'Tu rol (gestor) solo permite consultar: no puedes cambiar datos' }
+  // Borrar sin decir cuáles: se pregunta, sea cual sea el modelo
+  if (args.accion === 'eliminar' && !ctx.all && reachesAll(cleanFilter(args.filtro), ctx.listed ?? [])) {
+    return { error: 'El usuario no ha dicho que quiera borrarlos todos. No prepares nada: pregúntale si son todos o cuáles.' }
+  }
   const op = { company, actor }
   // Propuesta pendiente: la tarjeta aparece en el chat y el modelo solo recibe el resumen
   const propose = async (plan: Promise<OpPlan>) => {
@@ -740,7 +817,13 @@ async function runTool(company: Company, actor: Actor, name: string, args: Recor
   }
   try {
     switch (name) {
-      case 'listar': return await listar(company, String(args.entidad ?? ''), args.filtro)
+      case 'listar': {
+        const found = await listar(company, String(args.entidad ?? ''), args.filtro)
+        // Cada lista lleva el nombre de lo que trae (documentos, gastos, contactos…)
+        const rows = Object.values(found).find(Array.isArray) as Array<{ id: number }> | undefined
+        if (rows && isWideFilter(cleanFilter(args.filtro))) (ctx.listed ??= []).push(rows.map(x => x.id))
+        return found
+      }
       case 'operar_facturas': return await propose(planSales(op, args.documentos === 'presupuestos' ? 'quote' : 'invoice', String(args.accion), args.filtro, args.cambios as SalesChangesIn))
       case 'enviar_email': return await propose(planSalesEmail(op, args.documentos === 'presupuestos' ? 'quote' : 'invoice', args.filtro, args as unknown as SalesEmailIn))
       case 'operar_gastos': return await propose(planExpenses(op, String(args.accion), args.filtro, args.cambios as ExpenseChangesIn))
@@ -777,14 +860,13 @@ async function runTool(company: Company, actor: Actor, name: string, args: Recor
 const REGIMES: Record<string, string> = { directa_simplificada: 'estimación directa simplificada', directa_normal: 'estimación directa normal', modulos: 'módulos', sociedades: 'Impuesto sobre Sociedades' }
 const VAT: Record<string, string> = { general: 'régimen general', recargo_equivalencia: 'recargo de equivalencia', criterio_caja: 'criterio de caja', exento: 'exento' }
 
-export function assistantSystemPrompt(company: Company, userName: string) {
-  const today = new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
-  // Lo que cambia por empresa, usuario o día va al final: el principio, igual para todos, se lee de la caché de OpenAI
-  return `Eres el asistente financiero y fiscal de NUMIQ, la app de gestión de la empresa que se describe al final (Contexto).
+/** Iguales para todas las empresas y todos los días: se leen de la caché de OpenAI. Lo que cambia va en assistantContext */
+export const ASSISTANT_INSTRUCTIONS = `Eres el asistente financiero y fiscal de NUMIQ, la app de gestión de la empresa que se describe después (Contexto).
 
 Cómo respondes:
 - En español de España, claro, cercano y directo. Primero la respuesta; después, si ayuda, el detalle.
 - Para cualquier dato de la empresa usa SIEMPRE las herramientas. Nunca inventes ni estimes cifras que puedas consultar. Si un dato no existe, dilo.
+- Cada cifra, fecha, número de factura, nombre o enlace de la empresa que escribas tiene que salir de una herramienta consultada para esta pregunta o de lo que te diga el usuario. Usa los totales que devuelven en vez de sumar tú; si haces una cuenta, enseña con qué cifras. Los campos que no aparecen en un resultado no constan: no los supongas.
 - Importes con formato español (1.234,56 €). Los importes de las herramientas son bases imponibles salvo que se diga otra cosa.
 - Enlaza facturas, clientes y gastos con los enlaces que devuelven las herramientas, en Markdown: [F2026-0012](/facturas/12).
 - Usa listas o tablas Markdown cortas cuando aclaren. Sin títulos grandes. Máximo unas 250 palabras salvo que pidan más detalle.
@@ -803,14 +885,17 @@ Cambios en los datos (tienes control completo, siempre con la confirmación del 
 - Esas herramientas NO ejecutan nada: preparan una propuesta con los registros exactos, que el usuario ve en una tarjeta y confirma con un botón o respondiendo «sí». Después de proponer, explica en una o dos frases qué va a pasar (cuántos registros, avisos importantes) y pide confirmación. Nunca digas que algo está hecho si el historial no lo marca como ejecutado.
 - Filtra con precisión. Clientes, proveedores o comercios van en filtro.nombres (varios a la vez: «las de Paloma y Andrés» → ["Paloma", "Andrés"]); usa también fechas, estado, tipo, números o ids. todos: true solo si el usuario quiere de verdad todos los registros.
 - Si una herramienta dice que no encuentra algo o que hay varios candidatos, pregunta al usuario en vez de adivinar. Si no está claro qué registros o qué valor quiere, pregunta antes de proponer. Si dudas del alcance, usa listar primero.
-- Equivalencias habituales: «el IRPF» o «la retención» sin porcentaje = ${company.defaultIrpfRate} %. «Cambia el cliente de las facturas de A por B» → operar_facturas modificar, filtro.nombres [A], cambios.cliente B. En el banco: «gasto personal», «no es de la empresa», «traspaso», «pago de impuestos» → operar_banco ignorar con ese motivo (p. ej. "Gasto personal"); «asigna o clasifica los cargos de X como/en <categoría>» → operar_banco crear_gasto con esa categoría. «Gastos de X» se refiere a gastos ya anotados (operar_gastos); «movimientos, cargos o conceptos del banco» a operar_banco.
+- Equivalencias habituales: «el IRPF» o «la retención» sin porcentaje = la retención habitual del Contexto. «Cambia el cliente de las facturas de A por B» → operar_facturas modificar, filtro.nombres [A], cambios.cliente B. En el banco: «gasto personal», «no es de la empresa», «traspaso», «pago de impuestos» → operar_banco ignorar con ese motivo (p. ej. "Gasto personal"); «asigna o clasifica los cargos de X como/en <categoría>» → operar_banco crear_gasto con esa categoría. «Gastos de X» se refiere a gastos ya anotados (operar_gastos); «movimientos, cargos o conceptos del banco» a operar_banco.
 - Impuestos: con operar_impuestos marcas modelos como presentados o pagados, quitas la marca o guardas la cuota de Sociedades que decide si toca el 202. Si dicen que un plazo sale en rojo, que ya lo presentaron o que no les toca, mira calendario_fiscal, di qué plazo es (en «vencidos_sin_marcar» están los que salen en rojo) y pregunta si ya lo presentaron: si es que sí, propón marcarlo; si no les toca porque no tuvieron beneficios, propón indicar_cuota con 0. No marques como presentado nada que el usuario no diga que ha presentado.
 - Una propuesta por cada operación distinta; si piden varias cosas, prepara varias.
 - Eliminar es definitivo: dilo al proponerlo. Cambiar clientes o importes de facturas ya emitidas tiene implicaciones legales: menciona el aviso que devuelva la herramienta.
 - crear_contacto, crear_producto y crear_gasto se ejecutan al momento (el usuario puede deshacerlo desde la tarjeta): úsalos solo cuando lo pidan y con los datos necesarios. Si la herramienta devuelve una propuesta pendiente en vez de hacerlo, pide que la confirme.
-- Las anotaciones entre corchetes [Operación #N …] del historial las añade NUMIQ con el estado real de cada propuesta: tenlas en cuenta y no las escribas tú.
+- Las anotaciones entre corchetes [Operación #N …] del historial las añade NUMIQ con el estado real de cada propuesta: tenlas en cuenta y no las escribas tú.`
 
-Contexto: la empresa es ${company.tradeName || company.legalName} (${company.kind === 'autonomo' ? 'autónomo' : 'sociedad'}, NIF ${company.nif}, ${REGIMES[company.taxRegime] ?? company.taxRegime}, IVA en ${VAT[company.vatRegime] ?? company.vatRegime}${company.activityDescription ? `, actividad: ${company.activityDescription}` : ''}${company.activityStartDate ? `, alta el ${company.activityStartDate}` : ''}, retención habitual en sus facturas ${company.defaultIrpfRate} %). Hablas con ${userName}. Hoy es ${today}.`
+/** Empresa, usuario y día */
+export function assistantContext(company: Company, userName: string) {
+  const today = new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  return `Contexto: la empresa es ${company.tradeName || company.legalName} (${company.kind === 'autonomo' ? 'autónomo' : 'sociedad'}, NIF ${company.nif}, ${REGIMES[company.taxRegime] ?? company.taxRegime}, IVA en ${VAT[company.vatRegime] ?? company.vatRegime}${company.activityDescription ? `, actividad: ${company.activityDescription}` : ''}${company.activityStartDate ? `, alta el ${company.activityStartDate}` : ''}, retención habitual en sus facturas ${company.defaultIrpfRate} %). Hablas con ${userName}. Hoy es ${today}.`
 }
 
 // ─── Conversación con streaming ──────────────────────────────────────────────
@@ -831,19 +916,14 @@ interface StreamResult {
   calls: Array<{ name: string, arguments: string, call_id: string }>
 }
 
-function chatModel() {
-  return String(useRuntimeConfig().openaiChatModel || 'gpt-5.5')
-}
-
 /** Última petición completa de cada caché (empresa): caracteres por token reales y lo que ya está en la caché de OpenAI */
 const lastExact = new Map<string, { at: number, chars: number, input: number }>()
 
-async function streamOnce(input: unknown[], tools: unknown[], onDelta: (t: string) => void, signal: AbortSignal, cacheKey: string): Promise<StreamResult> {
+async function streamOnce(model: string, input: unknown[], tools: unknown[], onDelta: (t: string) => void, signal: AbortSignal, cacheKey: string): Promise<StreamResult> {
   const apiKey = (await currentAiKey())?.key
   if (!apiKey) throw new AiError(MISSING_AI_KEY, 503)
-  const model = chatModel()
   const t0 = Date.now()
-  const reasoning = /^(gpt-5|gpt-6|o\d)/.test(model)
+  const reasoning = reasoningFor(model, 'low')
   // Sin el razonamiento cifrado que se devuelve: es largo y no se parece a sus tokens
   const sentChars = JSON.stringify(input.filter(i => (i as { type?: string }).type !== 'reasoning')).length + JSON.stringify(tools).length
   // Cortada a medias (cerró el chat, cambió de app): OpenAI cobra lo ya procesado y no manda el uso
@@ -856,7 +936,7 @@ async function streamOnce(input: unknown[], tools: unknown[], onDelta: (t: strin
       const tokens = Math.round(sentChars / (last ? last.chars / last.input : 4.8))
       // Lo enviado hace poco con la misma clave de caché se lee de la caché (en bloques de 128 tokens)
       const cached = last && Date.now() - last.at < 10 * 60_000 ? Math.floor(Math.min(last.input, tokens) / 128) * 128 : 0
-      recordCutAiUsage({ task: 'asistente', model, input: tokens, cached, output: Math.round(received / 3.6), ms: Date.now() - t0 })
+      recordCutAiUsage({ task: 'asistente', model, input: tokens, cached, cacheWrite: paysCacheWrites(model) ? tokens - cached : 0, output: Math.round(received / 3.6), ms: Date.now() - t0 })
     }
     return err
   }
@@ -870,9 +950,10 @@ async function streamOnce(input: unknown[], tools: unknown[], onDelta: (t: strin
       stream: true,
       store: false,
       max_output_tokens: 6000,
-      // Herramientas e instrucciones iguales en cada ronda y pregunta: se leen de la caché (10 % del precio)
-      prompt_cache_key: cacheKey,
-      ...(reasoning ? { reasoning: { effort: 'low' }, include: ['reasoning.encrypted_content'] } : {}),
+      // Herramientas e instrucciones iguales en cada ronda y pregunta: se leen de la caché (del 5 al 10 % del precio)
+      prompt_cache_key: 'numiq-asistente',
+      ...(paysCacheWrites(model) ? { prompt_cache_options: { mode: 'implicit', ttl: '30m' } } : {}),
+      ...(reasoning ? { reasoning, include: ['reasoning.encrypted_content'] } : {}),
     }),
     signal,
   }).catch((err) => {
@@ -880,9 +961,8 @@ async function streamOnce(input: unknown[], tools: unknown[], onDelta: (t: strin
   })
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => null) as { error?: { message?: string, code?: string } } | null
-    if (res.status === 401) throw new AiError('La clave de OpenAI no es válida o ha caducado: revísala en Ajustes → Inteligencia artificial', 503)
-    if (res.status === 429) throw new AiError(body?.error?.code === 'insufficient_quota' ? 'La cuenta de OpenAI no tiene saldo' : 'La IA está saturada: inténtalo en unos segundos', 429)
-    throw new AiError(body?.error?.message ?? 'El servicio de IA no responde', 502)
+    if (res.status === 400 && body?.error?.code !== 'model_not_found') throw new AiError(body?.error?.message ?? 'La IA no ha entendido la petición', 502)
+    throw friendlyError(res.status, body)
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -945,19 +1025,21 @@ export interface Actor {
 export async function answer(company: Company, actor: Actor, history: ChatTurn[], emit: (e: ChatEvent) => void, signal: AbortSignal, conversationId: number | null = null) {
   const userName = actor.name
   const tools = assistantToolDefs()
+  const model = (await aiModels()).chat
   let input: unknown[] = [
-    { role: 'developer', content: assistantSystemPrompt(company, userName) },
+    { role: 'developer', content: cacheableText(model, ASSISTANT_INSTRUCTIONS) },
+    { role: 'developer', content: assistantContext(company, userName) },
     ...history.map(h => ({ role: h.role, content: h.content })),
   ]
   const used: string[] = []
-  const ctx: ToolCtx = { conversationId, emit, thirdParty: false }
+  const ctx: ToolCtx = { conversationId, emit, thirdParty: false, all: asksForAll(history) }
   let text = ''
   for (let round = 0; round < 8; round++) {
-    const r = await streamOnce(input, tools, (t) => {
+    const r = await streamOnce(model, input, tools, (t) => {
       text += t
       emit({ type: 'delta', text: t })
     }, signal, `numiq-asistente-${company.id}`)
-    if (!r.calls.length) return { text, tools: used, model: chatModel() }
+    if (!r.calls.length) return { text, tools: used, model }
     const outputs = []
     for (const call of r.calls) {
       if (!used.includes(call.name)) used.push(call.name)
@@ -971,11 +1053,11 @@ export async function answer(company: Company, actor: Actor, history: ChatTurn[]
         result = { error: 'No se pudo consultar ese dato' }
       }
       if (THIRD_PARTY_TOOLS.has(call.name)) ctx.thirdParty = true
-      outputs.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) })
+      outputs.push({ type: 'function_call_output', call_id: call.call_id, output: compactJson(result) })
     }
     input = [...input, ...r.output, ...outputs]
   }
-  return { text: text || 'No he podido completar la respuesta. ¿Puedes reformular la pregunta?', tools: used, model: chatModel() }
+  return { text: text || 'No he podido completar la respuesta. ¿Puedes reformular la pregunta?', tools: used, model }
 }
 
 /** Título corto de una conversación a partir de la primera pregunta */

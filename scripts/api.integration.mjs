@@ -164,6 +164,14 @@ try {
   assert.ok(list.every(i => i.color !== 'red' && i.status !== 'overdue'), 'sin cuota indicada no se sabe si toca: nada en rojo')
   ok('202 sin cuota: ningún plazo en rojo')
 
+  // Modo de IA: sin clave no hay nada que elegir, y nunca se guarda un modo que no existe
+  assert.deepEqual([(await me.api('/api/ai/status')).configured, (await me.api('/api/ai/status')).mode], [false, null])
+  assert.equal((await me.raw('/api/ai/mode', { method: 'PUT', body: { mode: 'equilibrado' } })).status, 400)
+  assert.equal((await me.raw('/api/ai/mode', { method: 'PUT', body: { mode: 'gratis' } })).status, 400)
+  const modes = await me.api('/api/ai/modes')
+  assert.deepEqual([modes.actual, modes.estimates.map(e => e.usd)], [null, [null, null, null, null]])
+  ok('modo de IA: solo lo elige quien tiene clave')
+
   const corporate = { size: 'auto', newEntity: false, patrimonial: false, method: 'cuota', lastQuota: null, pendingLosses: 0 }
   const quotas = v => ({ [year - 2]: v, [year - 1]: v, [year]: v })
   await me.api('/api/taxes/corporate', { method: 'PUT', body: { ...corporate, quotas: quotas(0) } })
